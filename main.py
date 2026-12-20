@@ -39,12 +39,16 @@ class PromptRequest(BaseModel):
     duration: Optional[int] = None
 
 API_TOKEN = "my_super_secret_token_123"
+API_TOKEN_2 = "FeXu3Rqfy4oOJ8njvyTXS_e0modNnC5OrO3Dfqre870"
+
+# 過渡期雙 token：集合內任一 token 皆可通過驗證
+API_TOKENS = frozenset({API_TOKEN, API_TOKEN_2})
 
 def verify_token(authorization: Optional[str] = Header(None)):
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="缺少授權 Token 或格式錯誤")
     token = authorization.split(" ")[1]
-    if token!= API_TOKEN:
+    if token not in API_TOKENS:
         raise HTTPException(status_code=403, detail="Token 驗證失敗，無權限存取")
     return token
 
