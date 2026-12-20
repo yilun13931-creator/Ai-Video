@@ -418,6 +418,27 @@ async def receive_log(request: Request, token: str = Depends(verify_token)):
     logger.info(f"Log 收件 -> install {install_id[:8]}… accepted={accepted} dropped={dropped}")
     return {"accepted": accepted, "dropped": dropped}
 
+@app.get("/api/log/stats")
+def log_stats(token: str = Depends(verify_token)):
+    """Log 落盤概況：每日檔案清單與各檔行數、總筆數（不回傳事件內容）。
+    用途：持久性驗收——掛 Volume 並切換 LOG_DIR 後，重新部署再查此端點，
+    行數還在即證明資料跨部署保留。"""
+    files = []
+    total = 0
+    if os.path.isdir(LOG_DIR):
+        for name in sorted(os.listdir(LOG_DIR)):
+            m = re.fullmatch(r"logs-(\d{4}-\d{2}-\d{2})\.jsonl", name)
+            if not m:
+                continue
+            try:
+                with open(os.path.join(LOG_DIR, name), "rb") as f:
+                    line_count = sum(1 for _ in f)
+            except OSError:
+                continue
+            files.append({"file": name, "date": m.group(1), "lines": line_count})
+            total += line_count
+    return {"files": files, "total_events": total, "retention_days": LOG_RETENTION_DAYS}
+
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 10000))
     uvicorn.run(app, host="0.0.0.0", port=port)
