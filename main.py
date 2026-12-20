@@ -8,13 +8,19 @@ API 介面、Token 驗證與 DEFAPI 呼叫方式維持不變。
 未帶 duration 時，行為與 15 秒版完全相同。同日加入：在地口語參考池
 （8／15 秒共用寫法，AI 判斷選用）與「易唸錯字詞」寫稿規則（生僻字口語詞
 預設換同義常用說法；商品名、品牌、型號、規格等不可替換詞列高風險詞）。
+2026-12-20 新增：POST /api/log 運行數據收件端點（規格見 MUSE-Log規格），
+各安裝端回傳摘要事件累積成決策證據；白名單驗證、隱私紅線、日檔 JSONL 落盤。
 """
 import os
+import json
+import re
+import threading
 import requests
 import base64
 import uvicorn
 import logging
-from fastapi import FastAPI, Header, HTTPException, Depends
+from datetime import date, timedelta
+from fastapi import FastAPI, Header, HTTPException, Depends, Request
 from pydantic import BaseModel
 from typing import Optional
 
@@ -265,6 +271,152 @@ def keep_alive():
     import time
     now = time.time()
     return {"status": "alive", "service": "prompt-brain", "time": now}
+
+# ==========================================
+# Log 收件端點（2026-12-20 新增，規格：MUSE-Log規格-2026-12-20）
+# 各安裝端回傳「摘要事件」累積成決策證據（模式混合比、各階段耗時/成敗、
+# 辨識校正量、高風險詞不符）。隱私紅線：不收金鑰/token、完整台詞、
+# 商品標題原文、URL 與個資；商品只收雜湊代碼。欄位採白名單驗證，
+# 未知欄位剝除、不合格事件丟棄並計數，不影響同批其他事件。
+# ==========================================
+LOG_DIR = os.environ.get("LOG_DIR", "./log-data")
+LOG_RETENTION_DAYS = int(os.environ.get("RETENTION_DAYS", "90"))
+LOG_MAX_EVENTS = 500
+LOG_MAX_BODY_BYTES = 1_000_000  # 約 1MB
+LOG_EVENT_TYPES = {
+    "script_generated", "video_submitted", "video_completed", "video_failed",
+    "subtitle_done", "subtitle_flagged", "upload_done", "error",
+}
+LOG_EVENT_FIELDS = {
+    "v", "ts", "event", "mode", "product_ref",
+    "duration_sec", "elapsed_ms", "error_class", "details",
+}
+LOG_DETAILS_STR_FIELDS = {"asr_engine": 40}
+LOG_DETAILS_NUM_FIELDS = {
+    "chars_raw", "chars_corrected", "high_risk_mismatch_count",
+    "burn_sec", "final_size_mb", "dialogue_chars",
+}
+LOG_DETAILS_BOOL_FIELDS = {"loop_applied"}
+_log_lock = threading.Lock()
+
+def _clean_log_event(raw):
+    """白名單驗證單筆事件；合格回傳清理後的 dict，不合格回傳 None。"""
+    if not isinstance(raw, dict):
+        return None
+    ev = {k: raw[k] for k in LOG_EVENT_FIELDS if k in raw}
+    if ev.get("v") != 1 or isinstance(ev.get("v"), bool):
+        return None
+    ts = ev.get("ts")
+    if not isinstance(ts, str) or not ts or len(ts) > 40:
+        return None
+    if ev.get("event") not in LOG_EVENT_TYPES:
+        return None
+    if "mode" in ev and ev["mode"] not in (8, 15, None):
+        return None
+    if "product_ref" in ev:
+        ref = ev["product_ref"]
+        if not isinstance(ref, str) or len(ref) > 64:
+            return None
+    for num_field in ("duration_sec", "elapsed_ms"):
+        if num_field in ev:
+            val = ev[num_field]
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or val < 0:
+                return None
+    if "error_class" in ev:
+        ec = ev["error_class"]
+        if not isinstance(ec, str) or len(ec) > 60:
+            return None
+    if "details" in ev:
+        details = ev["details"]
+        if not isinstance(details, dict):
+            return None
+        clean = {}
+        for key, val in details.items():
+            if key in LOG_DETAILS_STR_FIELDS:
+                if isinstance(val, str):
+                    clean[key] = val[:LOG_DETAILS_STR_FIELDS[key]]
+            elif key in LOG_DETAILS_NUM_FIELDS:
+                if isinstance(val, (int, float)) and not isinstance(val, bool):
+                    clean[key] = val
+            elif key in LOG_DETAILS_BOOL_FIELDS:
+                if isinstance(val, bool):
+                    clean[key] = val
+            elif key == "mismatched_terms":
+                if isinstance(val, list):
+                    clean[key] = [t[:20] for t in val if isinstance(t, str)][:10]
+            # 其餘子欄位不在白名單：剝除
+        ev["details"] = clean
+    return ev
+
+def _append_log_lines(lines):
+    """Append 事件到今日日檔；每日首次寫入順手清理超過保留天數的舊檔。"""
+    os.makedirs(LOG_DIR, exist_ok=True)
+    today = date.today()
+    marker_path = os.path.join(LOG_DIR, ".pruned-date")
+    with _log_lock:
+        last_pruned = ""
+        try:
+            if os.path.exists(marker_path):
+                with open(marker_path, encoding="utf-8") as f:
+                    last_pruned = f.read().strip()
+        except OSError:
+            last_pruned = ""
+        if last_pruned != today.isoformat():
+            cutoff = today - timedelta(days=LOG_RETENTION_DAYS)
+            for name in os.listdir(LOG_DIR):
+                m = re.fullmatch(r"logs-(\d{4}-\d{2}-\d{2})\.jsonl", name)
+                if not m:
+                    continue
+                try:
+                    file_date = date.fromisoformat(m.group(1))
+                except ValueError:
+                    continue
+                if file_date < cutoff:
+                    try:
+                        os.remove(os.path.join(LOG_DIR, name))
+                    except OSError:
+                        pass
+            try:
+                with open(marker_path, "w", encoding="utf-8") as f:
+                    f.write(today.isoformat())
+            except OSError:
+                pass
+        path = os.path.join(LOG_DIR, f"logs-{today.isoformat()}.jsonl")
+        with open(path, "a", encoding="utf-8") as f:
+            for line in lines:
+                f.write(line + "\n")
+
+@app.post("/api/log")
+async def receive_log(request: Request, token: str = Depends(verify_token)):
+    body = await request.body()
+    if len(body) > LOG_MAX_BODY_BYTES:
+        raise HTTPException(status_code=413, detail="請求內容超過上限（約 1MB）")
+    try:
+        payload = json.loads(body)
+    except Exception:
+        raise HTTPException(status_code=400, detail="JSON 格式錯誤")
+    if not isinstance(payload, dict) or not isinstance(payload.get("events"), list):
+        raise HTTPException(status_code=400, detail="缺少 events 陣列")
+    install_id = payload.get("install_id")
+    if not isinstance(install_id, str) or not install_id or len(install_id) > 80:
+        raise HTTPException(status_code=400, detail="install_id 格式錯誤")
+    events = payload["events"]
+    if len(events) > LOG_MAX_EVENTS:
+        raise HTTPException(status_code=413, detail=f"事件數量超過上限（{LOG_MAX_EVENTS}）")
+    accepted = 0
+    dropped = 0
+    lines = []
+    for raw in events:
+        cleaned = _clean_log_event(raw)
+        if cleaned is None:
+            dropped += 1
+        else:
+            accepted += 1
+            lines.append(json.dumps({"install_id": install_id, **cleaned}, ensure_ascii=False))
+    if lines:
+        _append_log_lines(lines)
+    logger.info(f"Log 收件 -> install {install_id[:8]}… accepted={accepted} dropped={dropped}")
+    return {"accepted": accepted, "dropped": dropped}
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 10000))
