@@ -18,6 +18,9 @@ meta/muse-glimmer-1.5（四模型實測後使用者裁示）；15／8 秒提示�
 2026-12-21 新增：POST /api/report 審片回報收件端點（規格見 MUSE-審片功能規格），
 標籤登記表單一真源、未知代碼 400；result=pass 通過紀錄當回報率分母；
 GET /api/report/stats 按標籤/層/日計數。存 LOG_DIR/reports 按日 JSONL。
+2026-12-21 新增：GET /api/log/prompt-stats 唯讀彙總端點（方案 A），伺服器端
+彙總 script_generated 的 prompt_chars 分佈（中位數／p90／>3800／>4000），
+供提示詞總長判讀（滿 100 支 15 秒或 7 天）；只回彙總數字，不回事件內容。
 """
 import os
 import json
@@ -443,6 +446,87 @@ def log_stats(token: str = Depends(verify_token)):
             files.append({"file": name, "date": m.group(1), "lines": line_count})
             total += line_count
     return {"files": files, "total_events": total, "retention_days": LOG_RETENTION_DAYS}
+
+def _prompt_chars_summary(values):
+    """prompt_chars 分佈彙總：中位數、p90（nearest-rank）、>3800／>4000
+    筆數與占比（分母為有 prompt_chars 的筆數）。只回彙總數字。"""
+    n = len(values)
+    if n == 0:
+        return {
+            "measured": 0, "median": None, "p90": None,
+            "over_3800_count": 0, "over_3800_pct": 0.0,
+            "over_4000_count": 0, "over_4000_pct": 0.0,
+        }
+    ordered = sorted(values)
+    mid = n // 2
+    median = ordered[mid] if n % 2 else (ordered[mid - 1] + ordered[mid]) / 2
+    p90 = ordered[(90 * n + 99) // 100 - 1]
+    over_3800 = sum(1 for v in values if v > 3800)
+    over_4000 = sum(1 for v in values if v > 4000)
+    return {
+        "measured": n,
+        "median": median,
+        "p90": p90,
+        "over_3800_count": over_3800,
+        "over_3800_pct": round(over_3800 * 100.0 / n, 2),
+        "over_4000_count": over_4000,
+        "over_4000_pct": round(over_4000 * 100.0 / n, 2),
+    }
+
+@app.get("/api/log/prompt-stats")
+def log_prompt_stats(token: str = Depends(verify_token)):
+    """提示詞總長判讀彙總（方案 A）：讀取 LOG_DIR 事件日檔，只彙總
+    script_generated 事件 details.prompt_chars 的分佈——總筆數、mode=15
+    筆數（判讀觸發觀測：滿 100 支 15 秒或 7 天判讀一次）、中位數、p90、
+    >3800 與 >4000 的筆數與占比，另附 mode=8 與全體同組數字。
+    只讀不寫；回應不含任何事件原文、product_ref、台詞或標題；
+    無資料時回傳零值結構。"""
+    total = 0
+    events_by_mode = {8: 0, 15: 0}
+    values_all = []
+    values_by_mode = {8: [], 15: []}
+    if os.path.isdir(LOG_DIR):
+        for name in sorted(os.listdir(LOG_DIR)):
+            if not re.fullmatch(r"logs-(\d{4}-\d{2}-\d{2})\.jsonl", name):
+                continue
+            try:
+                f = open(os.path.join(LOG_DIR, name), encoding="utf-8")
+            except OSError:
+                continue
+            with f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        ev = json.loads(line)
+                    except Exception:
+                        continue
+                    if not isinstance(ev, dict) or ev.get("event") != "script_generated":
+                        continue
+                    total += 1
+                    mode = ev.get("mode")
+                    if mode in events_by_mode:
+                        events_by_mode[mode] += 1
+                    details = ev.get("details")
+                    pc = details.get("prompt_chars") if isinstance(details, dict) else None
+                    if isinstance(pc, (int, float)) and not isinstance(pc, bool):
+                        values_all.append(pc)
+                        if mode in values_by_mode:
+                            values_by_mode[mode].append(pc)
+
+    def _block(events_count, values):
+        return {"events": events_count, **_prompt_chars_summary(values)}
+
+    return {
+        "total_script_generated": total,
+        "all": _block(total, values_all),
+        "by_mode": {
+            "15": _block(events_by_mode[15], values_by_mode[15]),
+            "8": _block(events_by_mode[8], values_by_mode[8]),
+        },
+        "retention_days": LOG_RETENTION_DAYS,
+    }
 
 # ==========================================
 # Report 審片回報收件端點（2026-12-21 新增，規格：MUSE-審片功能規格-2026-12-21）
