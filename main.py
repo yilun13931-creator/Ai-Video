@@ -15,6 +15,9 @@ meta/muse-glimmer-1.5（四模型實測後使用者裁示）；15／8 秒提示�
 （規格保留強制、字數自檢強制、總長自檢強制，來源 model-audit-2026-12-21）。
 2026-12-20 新增：POST /api/log 運行數據收件端點（規格見 MUSE-Log規格），
 各安裝端回傳摘要事件累積成決策證據；白名單驗證、隱私紅線、日檔 JSONL 落盤。
+2026-12-21 新增：POST /api/report 審片回報收件端點（規格見 MUSE-審片功能規格），
+標籤登記表單一真源、未知代碼 400；result=pass 通過紀錄當回報率分母；
+GET /api/report/stats 按標籤/層/日計數。存 LOG_DIR/reports 按日 JSONL。
 """
 import os
 import json
@@ -24,7 +27,7 @@ import requests
 import base64
 import uvicorn
 import logging
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from fastapi import FastAPI, Header, HTTPException, Depends, Request
 from pydantic import BaseModel
 from typing import Optional
@@ -448,6 +451,174 @@ def log_stats(token: str = Depends(verify_token)):
             files.append({"file": name, "date": m.group(1), "lines": line_count})
             total += line_count
     return {"files": files, "total_events": total, "retention_days": LOG_RETENTION_DAYS}
+
+# ==========================================
+# Report 審片回報收件端點（2026-12-21 新增，規格：MUSE-審片功能規格-2026-12-21）
+# 審片回報上雲供日後優化模型與提示詞；與 /api/log 分開——log 白名單
+# 刻意排除內文的設計不變，本端點的 note 是使用者在回報介面明知送出的內容。
+# 標籤登記表為單一真源：固定登記、只可新增、不得改義或回收；未知代碼
+# 回 400，讓 PC/腦版本漂移立即浮現。result=pass 為「通過」紀錄，當作
+# 日後計算各分類回報率的分母（pass 的 tags 可為空陣列、note 可省略）。
+# ==========================================
+REPORT_TAGS = {
+    "SUB-TEXT", "SUB-TIME", "SUB-SEG",
+    "VOX-WRONG", "VOX-GAP", "VOX-TONE", "VOX-BRAND", "VOX-SPEC",
+    "VIS-HAND", "VIS-DEFORM", "VIS-GLITCH", "VIS-SCENE",
+    "PRD-WRONG", "PRD-COLOR", "PRD-SPEC",
+    "PER-ABN", "PER-SWAP", "OTH",
+}
+REPORT_DIR = os.path.join(LOG_DIR, "reports")
+REPORT_NOTE_MAX_CHARS = 500
+_report_lock = threading.Lock()
+
+def _append_report_line(line):
+    """Append 一筆回報/通過紀錄到今日日檔；每日首次寫入順手清理過期舊檔。"""
+    os.makedirs(REPORT_DIR, exist_ok=True)
+    today = date.today()
+    marker_path = os.path.join(REPORT_DIR, ".pruned-date")
+    with _report_lock:
+        last_pruned = ""
+        try:
+            if os.path.exists(marker_path):
+                with open(marker_path, encoding="utf-8") as f:
+                    last_pruned = f.read().strip()
+        except OSError:
+            last_pruned = ""
+        if last_pruned != today.isoformat():
+            cutoff = today - timedelta(days=LOG_RETENTION_DAYS)
+            for name in os.listdir(REPORT_DIR):
+                m = re.fullmatch(r"reports-(\d{4}-\d{2}-\d{2})\.jsonl", name)
+                if not m:
+                    continue
+                try:
+                    file_date = date.fromisoformat(m.group(1))
+                except ValueError:
+                    continue
+                if file_date < cutoff:
+                    try:
+                        os.remove(os.path.join(REPORT_DIR, name))
+                    except OSError:
+                        pass
+            try:
+                with open(marker_path, "w", encoding="utf-8") as f:
+                    f.write(today.isoformat())
+            except OSError:
+                pass
+        path = os.path.join(REPORT_DIR, f"reports-{today.isoformat()}.jsonl")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+
+@app.post("/api/report")
+async def receive_report(request: Request, token: str = Depends(verify_token)):
+    body = await request.body()
+    if len(body) > LOG_MAX_BODY_BYTES:
+        raise HTTPException(status_code=413, detail="請求內容超過上限（約 1MB）")
+    try:
+        payload = json.loads(body)
+    except Exception:
+        raise HTTPException(status_code=400, detail="JSON 格式錯誤")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="body 須為 JSON 物件")
+    result = payload.get("result", "report")
+    if result not in ("report", "pass"):
+        raise HTTPException(status_code=400, detail="result 須為 report 或 pass")
+    product_ref = payload.get("product_ref")
+    if not isinstance(product_ref, str) or not product_ref or len(product_ref) > 64:
+        raise HTTPException(status_code=400, detail="product_ref 格式錯誤")
+    install_id = payload.get("install_id")
+    if not isinstance(install_id, str) or not install_id or len(install_id) > 80:
+        raise HTTPException(status_code=400, detail="install_id 格式錯誤")
+    duration = payload.get("duration")
+    if isinstance(duration, bool) or duration not in (8, 15):
+        raise HTTPException(status_code=400, detail="duration 須為 8 或 15")
+    tags = payload.get("tags")
+    if not isinstance(tags, list) or len(tags) > len(REPORT_TAGS):
+        raise HTTPException(status_code=400, detail="tags 須為陣列")
+    if result == "report" and not tags:
+        raise HTTPException(status_code=400, detail="回報須至少選一個標籤")
+    unknown = [t for t in tags if t not in REPORT_TAGS]
+    if unknown:
+        raise HTTPException(status_code=400, detail=f"未知標籤代碼: {', '.join(str(t) for t in unknown)}")
+    note = payload.get("note")
+    if note is not None:
+        if not isinstance(note, str):
+            raise HTTPException(status_code=400, detail="note 須為字串")
+        if len(note) > REPORT_NOTE_MAX_CHARS:
+            raise HTTPException(status_code=400, detail=f"note 超過 {REPORT_NOTE_MAX_CHARS} 字上限")
+    app_version = payload.get("app_version")
+    if not isinstance(app_version, str) or not app_version or len(app_version) > 40:
+        raise HTTPException(status_code=400, detail="app_version 格式錯誤")
+    client_ts = payload.get("client_ts")
+    if isinstance(client_ts, bool) or not isinstance(client_ts, (int, float)) or client_ts < 0:
+        raise HTTPException(status_code=400, detail="client_ts 格式錯誤")
+    record = {
+        "result": result,
+        "product_ref": product_ref,
+        "install_id": install_id,
+        "duration": duration,
+        "tags": tags,
+        "note": note or "",
+        "app_version": app_version,
+        "client_ts": client_ts,
+        "received_at": datetime.now(timezone.utc).isoformat(),
+    }
+    _append_report_line(json.dumps(record, ensure_ascii=False))
+    logger.info(f"Report 收件 -> result={result} tags={','.join(tags) or '-'} install {install_id[:8]}…")
+    return {"accepted": 1, "result": result}
+
+@app.get("/api/report/stats")
+def report_stats(token: str = Depends(verify_token)):
+    """審片回報落盤概況：回報/通過總筆數、按標籤/按層/按日計數
+    （不回傳回報內容）。pass 筆數為日後計算各分類回報率的分母。"""
+    files = []
+    total_reports = 0
+    total_pass = 0
+    by_tag = {}
+    by_layer = {}
+    by_date = {}
+    by_date_pass = {}
+    if os.path.isdir(REPORT_DIR):
+        for name in sorted(os.listdir(REPORT_DIR)):
+            m = re.fullmatch(r"reports-(\d{4}-\d{2}-\d{2})\.jsonl", name)
+            if not m:
+                continue
+            day = m.group(1)
+            lines = 0
+            try:
+                with open(os.path.join(REPORT_DIR, name), encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        lines += 1
+                        try:
+                            rec = json.loads(line)
+                        except Exception:
+                            continue
+                        if rec.get("result") == "pass":
+                            total_pass += 1
+                            by_date_pass[day] = by_date_pass.get(day, 0) + 1
+                        else:
+                            total_reports += 1
+                            by_date[day] = by_date.get(day, 0) + 1
+                            for t in rec.get("tags") or []:
+                                if t in REPORT_TAGS:
+                                    by_tag[t] = by_tag.get(t, 0) + 1
+                                    layer = t.split("-")[0]
+                                    by_layer[layer] = by_layer.get(layer, 0) + 1
+            except OSError:
+                continue
+            files.append({"file": name, "date": day, "lines": lines})
+    return {
+        "files": files,
+        "total_reports": total_reports,
+        "total_pass": total_pass,
+        "by_tag": by_tag,
+        "by_layer": by_layer,
+        "by_date": by_date,
+        "by_date_pass": by_date_pass,
+        "retention_days": LOG_RETENTION_DAYS,
+    }
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 10000))
