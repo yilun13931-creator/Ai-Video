@@ -16,7 +16,8 @@ from google.oauth2 import id_token
 from pydantic import BaseModel, Field
 
 router = APIRouter(prefix="/api/desktop")
-TTL = 12 * 3600
+TTL = 30 * 24 * 3600
+LEGACY_TTL = 12 * 3600
 GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
 
 
@@ -63,6 +64,20 @@ def connection():
     db = sqlite3.connect(os.path.join(folder, "login.sqlite3"), timeout=5)
     db.execute("CREATE TABLE IF NOT EXISTS people (email TEXT PRIMARY KEY, subject TEXT NOT NULL UNIQUE)")
     db.execute("CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, email TEXT NOT NULL, expires INTEGER NOT NULL)")
+    # The old expiry was exactly twelve hours after sign-in. Preserve the
+    # original issue time and migrate live sessions only, once per database.
+    if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+        try:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+                    now = int(time.time())
+                    db.execute("UPDATE sessions SET expires = expires + ? WHERE expires > ? AND expires <= ?",
+                               (TTL - LEGACY_TTL, now, now + LEGACY_TTL))
+                    db.execute("PRAGMA user_version = 1")
+        except Exception:
+            db.close()
+            raise
     return db
 
 
