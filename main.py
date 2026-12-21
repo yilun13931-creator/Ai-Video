@@ -40,19 +40,12 @@ app = FastAPI(title="MUSE VIDEO Custom Prompt API - Defapi Version")
 class PromptRequest(BaseModel):
     image_url: str
     product_name: str
-    gemini_api_key: str
+    gemini_api_key: Optional[str] = None
     action: str = "generate_sora_prompt"
     duration: Optional[int] = None
 
-API_TOKEN = "FeXu3Rqfy4oOJ8njvyTXS_e0modNnC5OrO3Dfqre870"
-
-def verify_token(authorization: Optional[str] = Header(None)):
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="缺少授權 Token 或格式錯誤")
-    token = authorization.split(" ")[1]
-    if token != API_TOKEN:
-        raise HTTPException(status_code=403, detail="Token 驗證失敗，無權限存取")
-    return token
+from desktop_access import router, owner_only as verify_token, script_access, provider_key
+app.include_router(router)
 
 # ==========================================
 # 提示詞大腦（Muse Video 2 矩陣 SOP，2026-12-18 定案版）
@@ -206,9 +199,8 @@ def _build_8s_prompt() -> str:
 SORA_SYSTEM_PROMPT_8S = _build_8s_prompt()
 
 @app.post("/api/generate")
-async def generate_prompt(request: PromptRequest, token: str = Depends(verify_token)):
-    if not request.gemini_api_key:
-        raise HTTPException(status_code=400, detail="未提供 DEFAPI 金鑰")
+async def generate_prompt(request: PromptRequest, token: str = Depends(script_access)):
+    provider = provider_key(token, request.gemini_api_key)
     if request.duration is not None and request.duration not in (8, 15):
         raise HTTPException(status_code=400, detail="duration 只支援 8 或 15")
     duration = request.duration if request.duration is not None else 15
@@ -236,7 +228,7 @@ async def generate_prompt(request: PromptRequest, token: str = Depends(verify_to
         defapi_url = "https://api.defapi.org/api/v1/chat/completions"
         headers = {
             "Content-Type": "application/json",
-            "Authorization": f"Bearer {request.gemini_api_key}"
+            "Authorization": f"Bearer {provider}"
         }
         payload = {
             "model": "meta/muse-glimmer-1.5",
@@ -276,8 +268,8 @@ async def generate_prompt(request: PromptRequest, token: str = Depends(verify_to
         return {"success": True, "prompt": generated_script, "mode": "render_defapi_vision", "duration": duration}
 
     except Exception as e:
-        logger.error(f"生成過程發生錯誤: {str(e)}")
-        return {"success": False, "prompt": "", "error": {"message": str(e)}}
+        logger.error("Script service error %s", type(e).__name__)
+        return {"success": False, "prompt": "", "error": {"message": "Script generation failed"}}
 
 @app.get("/keep-alive")
 def keep_alive():
@@ -400,7 +392,7 @@ def _append_log_lines(lines):
                 f.write(line + "\n")
 
 @app.post("/api/log")
-async def receive_log(request: Request, token: str = Depends(verify_token)):
+async def receive_log(request: Request, token: str = Depends(script_access)):
     body = await request.body()
     if len(body) > LOG_MAX_BODY_BYTES:
         raise HTTPException(status_code=413, detail="請求內容超過上限（約 1MB）")
@@ -509,7 +501,7 @@ def _append_report_line(line):
             f.write(line + "\n")
 
 @app.post("/api/report")
-async def receive_report(request: Request, token: str = Depends(verify_token)):
+async def receive_report(request: Request, token: str = Depends(script_access)):
     body = await request.body()
     if len(body) > LOG_MAX_BODY_BYTES:
         raise HTTPException(status_code=413, detail="請求內容超過上限（約 1MB）")
