@@ -304,7 +304,7 @@ LOG_EVENT_FIELDS = {
 LOG_DETAILS_STR_FIELDS = {"asr_engine": 40}
 LOG_DETAILS_NUM_FIELDS = {
     "chars_raw", "chars_corrected", "high_risk_mismatch_count",
-    "burn_sec", "final_size_mb", "dialogue_chars",
+    "burn_sec", "final_size_mb", "dialogue_chars", "prompt_chars",
 }
 LOG_DETAILS_BOOL_FIELDS = {"loop_applied"}
 _log_lock = threading.Lock()
