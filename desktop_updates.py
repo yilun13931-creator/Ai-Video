@@ -5,7 +5,10 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, Field
 
-from desktop_access import authorize, bearer, owner_only
+def owner_only(authorization: Optional[str] = Header(None)):
+    from desktop_access import owner_only as require_owner
+    return require_owner(authorization)
+
 
 router = APIRouter(prefix="/api/desktop/releases")
 LATEST = "windows/stable.json"
@@ -43,6 +46,7 @@ def latest(client, bucket):
 
 
 def stable(session, response):
+    from desktop_access import authorize, bearer
     authorize(bearer(session))
     response.headers["Cache-Control"] = "no-store, private"
 

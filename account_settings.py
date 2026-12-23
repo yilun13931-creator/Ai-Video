@@ -12,7 +12,6 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-import desktop_access
 
 router = APIRouter(prefix="/api/desktop")
 MAX_BYTES = 32 * 1024
@@ -84,6 +83,7 @@ def _aad(subject, revision):
 
 
 def _settings(authorization, change):
+    import desktop_access
     with closing(desktop_access.connection()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         token = desktop_access.bearer(authorization)

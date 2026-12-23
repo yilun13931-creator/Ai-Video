@@ -15,7 +15,7 @@ from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2 import id_token
 from pydantic import BaseModel, Field
 
-router = APIRouter(prefix="/api/desktop")
+_access = APIRouter(prefix="/api/desktop")
 TTL = 30 * 24 * 3600
 LEGACY_TTL = 12 * 3600
 GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
@@ -133,7 +133,7 @@ class MemberChange(BaseModel):
     email: str
 
 
-@router.get("/members")
+@_access.get("/members")
 def list_members(response: Response, authorization: Optional[str] = Header(None)):
     with closing(connection()) as db, db:
         db.execute("BEGIN")
@@ -141,7 +141,7 @@ def list_members(response: Response, authorization: Optional[str] = Header(None)
         return member_list(db, response)
 
 
-@router.post("/members")
+@_access.post("/members")
 def manage_members(item: MemberChange, response: Response, authorization: Optional[str] = Header(None)):
     with closing(connection()) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -193,14 +193,14 @@ class Code(BaseModel):
     port: int = Field(ge=1024, le=65535)
 
 
-@router.get("/config")
+@_access.get("/config")
 def config(response: Response):
     response.headers["Cache-Control"] = "no-store"
     return {"enabled": configured(), "client_id": os.getenv("MUSE_GOOGLE_CLIENT_ID", "") if configured() else "",
             "version": 1}
 
 
-@router.post("/exchange")
+@_access.post("/exchange")
 def exchange(item: Code, response: Response):
     if not configured():
         raise HTTPException(status_code=503, detail="Sign-in is not configured")
@@ -239,7 +239,7 @@ def exchange(item: Code, response: Response):
     return {"token": session, "email": email, "expires": now + TTL, "is_owner": email == owner_email()}
 
 
-@router.get("/session")
+@_access.get("/session")
 def status(response: Response, authorization: Optional[str] = Header(None)):
     email, end = authorize(bearer(authorization))
     response.headers["Cache-Control"] = "no-store"
@@ -247,7 +247,7 @@ def status(response: Response, authorization: Optional[str] = Header(None)):
             "shared": bool(os.getenv("MUSE_SHARED_DEFAPI_KEY"))}
 
 
-@router.post("/logout")
+@_access.post("/logout")
 def logout(authorization: Optional[str] = Header(None)):
     token = bearer(authorization)
     if not token.startswith("mv1_"):
@@ -255,3 +255,14 @@ def logout(authorization: Optional[str] = Header(None)):
     with closing(connection()) as db, db:
         db.execute("DELETE FROM sessions WHERE key=?", (digest(token),))
     return {"ok": True}
+
+
+# main.py has a single desktop entry point. A prompt-only edit must not detach
+# the settings sync required by Google sign-in or the client update endpoints.
+from account_settings import router as _settings
+from desktop_updates import router as _releases
+
+router = APIRouter()
+router.include_router(_access)
+router.include_router(_settings)
+router.include_router(_releases)
