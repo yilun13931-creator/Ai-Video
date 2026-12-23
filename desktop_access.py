@@ -7,7 +7,7 @@ import secrets
 import sqlite3
 import time
 from contextlib import closing
-from typing import Optional
+from typing import Literal, Optional
 
 import requests
 from fastapi import APIRouter, Header, HTTPException, Response
@@ -28,6 +28,10 @@ def denied():
 def configured():
     return bool(os.getenv("MUSE_GOOGLE_CLIENT_ID") and os.getenv("MUSE_GOOGLE_CLIENT_SECRET")
                 and os.getenv("MUSE_OWNER_EMAIL"))
+
+
+def owner_email():
+    return os.getenv("MUSE_OWNER_EMAIL", "").strip().lower()
 
 
 def allowed():
@@ -64,6 +68,7 @@ def connection():
     db = sqlite3.connect(os.path.join(folder, "login.sqlite3"), timeout=5)
     db.execute("CREATE TABLE IF NOT EXISTS people (email TEXT PRIMARY KEY, subject TEXT NOT NULL UNIQUE)")
     db.execute("CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, email TEXT NOT NULL, expires INTEGER NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS member_access (email TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)))")
     # The old expiry was exactly twelve hours after sign-in. Preserve the
     # original issue time and migrate live sessions only, once per database.
     if db.execute("PRAGMA user_version").fetchone()[0] == 0:
@@ -81,15 +86,86 @@ def connection():
     return db
 
 
-def authorize(token):
+def membership(db):
+    """Retain environment grants until an explicit owner decision overrides them."""
+    entries = dict.fromkeys(allowed(), True)
+    entries.update((email, bool(flag)) for email, flag in db.execute("SELECT email,enabled FROM member_access"))
+    entries.pop(owner_email(), None)
+    return entries
+
+
+def admitted(db, email):
+    if email == owner_email():
+        return True
+    row = db.execute("SELECT enabled FROM member_access WHERE email=?", (email,)).fetchone()
+    return bool(row[0]) if row else email in allowed()
+
+
+def current_user(db, token):
     if not configured() or not token.startswith("mv1_"):
         raise denied()
-    with closing(connection()) as db:
-        row = db.execute("SELECT email,expires FROM sessions WHERE key=? AND expires>?",
-                         (digest(token), int(time.time()))).fetchone()
-    if not row or row[0] not in allowed():
+    row = db.execute("SELECT s.email,s.expires FROM sessions s JOIN people p ON p.email=s.email "
+                     "WHERE s.key=? AND s.expires>? AND p.subject<>''",
+                     (digest(token), int(time.time()))).fetchone()
+    if not row or not admitted(db, row[0]):
         raise denied()
     return row
+
+
+def authorize(token):
+    with closing(connection()) as db:
+        return current_user(db, token)
+
+
+def require_google_owner(db, authorization):
+    token = bearer(authorization)
+    if owner(token) or current_user(db, token)[0] != owner_email():
+        raise denied()
+
+
+def member_list(db, response):
+    response.headers["Cache-Control"] = "no-store"
+    return {"members": [{"email": email, "enabled": flag} for email, flag in sorted(membership(db).items())]}
+
+
+class MemberChange(BaseModel):
+    action: Literal["add", "disable", "enable"]
+    email: str
+
+
+@router.get("/members")
+def list_members(response: Response, authorization: Optional[str] = Header(None)):
+    with closing(connection()) as db, db:
+        db.execute("BEGIN")
+        require_google_owner(db, authorization)
+        return member_list(db, response)
+
+
+@router.post("/members")
+def manage_members(item: MemberChange, response: Response, authorization: Optional[str] = Header(None)):
+    with closing(connection()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        require_google_owner(db, authorization)
+        email = item.email.strip().lower()
+        if email == owner_email():
+            raise HTTPException(409, detail="protected")
+        local, _, domain = email.partition("@")
+        if (len(email) > 254 or len(local) > 64 or local.startswith(".") or local.endswith(".")
+                or ".." in local or not re.fullmatch(r"[a-z0-9.!#$%&'*+/=?^_|\x60{}~-]+", local)
+                or "." not in domain or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part)
+                                           for part in domain.split("."))):
+            raise HTTPException(400, detail="invalid")
+        exists = email in membership(db)
+        if item.action == "add" and exists:
+            raise HTTPException(409, detail="exists")
+        if item.action != "add" and not exists:
+            raise HTTPException(404, detail="missing")
+        enabled = item.action != "disable"
+        db.execute("INSERT INTO member_access(email,enabled) VALUES (?,?) "
+                   "ON CONFLICT(email) DO UPDATE SET enabled=excluded.enabled", (email, enabled))
+        if not enabled:
+            db.execute("DELETE FROM sessions WHERE email=?", (email,))
+        return member_list(db, response)
 
 
 def script_access(authorization: Optional[str] = Header(None)):
@@ -144,12 +220,15 @@ def exchange(item: Code, response: Response):
         email, sub = claims["email"].lower().strip(), claims["sub"]
     except Exception:
         raise HTTPException(status_code=401, detail="Google login failed") from None
-    if (not email or not sub or email not in allowed()
+    if (not email or not sub
             or not (email.endswith("@gmail.com") or claims.get("hd"))):
         raise denied()
     session = "mv1_" + secrets.token_urlsafe(40)
     now = int(time.time())
     with closing(connection()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if not admitted(db, email):
+            raise denied()
         db.execute("DELETE FROM sessions WHERE expires <= ?", (now,))
         db.execute("INSERT OR IGNORE INTO people (email,subject) VALUES(?,?)", (email, sub))
         binding = db.execute("SELECT subject FROM people WHERE email=?", (email,)).fetchone()
@@ -157,14 +236,15 @@ def exchange(item: Code, response: Response):
             raise denied()
         db.execute("INSERT INTO sessions VALUES (?,?,?)", (digest(session), email, now + TTL))
     response.headers["Cache-Control"] = "no-store"
-    return {"token": session, "email": email, "expires": now + TTL}
+    return {"token": session, "email": email, "expires": now + TTL, "is_owner": email == owner_email()}
 
 
 @router.get("/session")
 def status(response: Response, authorization: Optional[str] = Header(None)):
     email, end = authorize(bearer(authorization))
     response.headers["Cache-Control"] = "no-store"
-    return {"email": email, "expires": end, "shared": bool(os.getenv("MUSE_SHARED_DEFAPI_KEY"))}
+    return {"email": email, "expires": end, "is_owner": email == owner_email(),
+            "shared": bool(os.getenv("MUSE_SHARED_DEFAPI_KEY"))}
 
 
 @router.post("/logout")
