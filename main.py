@@ -47,6 +47,7 @@ class PromptRequest(BaseModel):
     action: str = "generate_sora_prompt"
     duration: Optional[int] = None
 
+from diagnostic_events import clean_diagnostic, diagnostic_summary
 from desktop_access import router, owner_only as verify_token, script_access, provider_key
 app.include_router(router)
 
@@ -311,6 +312,8 @@ def _clean_log_event(raw):
     """白名單驗證單筆事件；合格回傳清理後的 dict，不合格回傳 None。"""
     if not isinstance(raw, dict):
         return None
+    if raw.get("event") == "diagnostic":
+        return clean_diagnostic(raw)
     ev = {k: raw[k] for k in LOG_EVENT_FIELDS if k in raw}
     if ev.get("v") != 1 or isinstance(ev.get("v"), bool):
         return None
@@ -420,11 +423,21 @@ async def receive_log(request: Request, token: str = Depends(script_access)):
             dropped += 1
         else:
             accepted += 1
-            lines.append(json.dumps({"install_id": install_id, **cleaned}, ensure_ascii=False))
+            # Diagnostics have no device, installation, user or product identifier at rest.
+            row = cleaned if cleaned["event"] == "diagnostic" else {"install_id": install_id, **cleaned}
+            lines.append(json.dumps(row, ensure_ascii=False))
     if lines:
         _append_log_lines(lines)
-    logger.info(f"Log 收件 -> install {install_id[:8]}… accepted={accepted} dropped={dropped}")
+    logger.info("Log accepted=%s dropped=%s", accepted, dropped)
     return {"accepted": accepted, "dropped": dropped}
+
+@app.get("/api/log/diagnostics")
+def log_diagnostics(days: int = 7, token: str = Depends(verify_token)):
+    """Aggregate only. No original event, identity or client data is returned."""
+    if not 1 <= days <= 30:
+        raise HTTPException(status_code=400, detail="days must be between 1 and 30")
+    return diagnostic_summary(LOG_DIR, days)
+
 
 @app.get("/api/log/stats")
 def log_stats(token: str = Depends(verify_token)):
