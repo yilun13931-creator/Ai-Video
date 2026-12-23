@@ -58,6 +58,8 @@ class PromptRequest(BaseModel):
 from diagnostic_events import clean_diagnostic, diagnostic_summary
 from desktop_access import router, owner_only as verify_token, script_access, provider_key
 app.include_router(router)
+from desktop_updates import router as update_router
+app.include_router(update_router)
 
 # ==========================================
 # 提示詞大腦（Muse Video 2 矩陣 SOP，2026-12-18 定案版）
