@@ -45,6 +45,7 @@ skin）使模型收斂成 CG 範本臉。第一版改「素顏紀實」（毛孔
 不要濃妝）。男女模板同步換新；打樣 5 支（扭扭棒新舊對照、洋裝、
 乳霜 v3、電陶爐、乳霜 v4 自然妝）經使用者確認後上線。
 """
+import asyncio
 import os
 import json
 import re
@@ -54,7 +55,10 @@ import base64
 import uvicorn
 import logging
 from datetime import date, datetime, timedelta, timezone
-from fastapi import FastAPI, Header, HTTPException, Depends, Request
+from fastapi import FastAPI, Header, HTTPException, Depends, Request, Response
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from typing import Optional
 
@@ -69,9 +73,11 @@ class PromptRequest(BaseModel):
     gemini_api_key: Optional[str] = None
     action: str = "generate_sora_prompt"
     duration: Optional[int] = None
+    request_id: Optional[str] = None
 
 from diagnostic_events import clean_diagnostic, diagnostic_summary
 from desktop_access import router, owner_only as verify_token, script_access, provider_key
+import script_results
 app.include_router(router)
 
 # ==========================================
@@ -225,18 +231,67 @@ def _build_8s_prompt() -> str:
 
 SORA_SYSTEM_PROMPT_8S = _build_8s_prompt()
 
+@app.exception_handler(RequestValidationError)
+async def _redact_generation_errors(request: Request, exc: RequestValidationError):
+    if request.url.path == "/api/generate":
+        return JSONResponse({"detail": "Invalid script request"}, status_code=422,
+                            headers={"Cache-Control": "no-store"})
+    return await request_validation_exception_handler(request, exc)
+
+
+@app.get("/api/script-results/{request_id}")
+def script_result(request_id: str, response: Response, token: str = Depends(script_access)):
+    response.headers["Cache-Control"] = "no-store"
+    if not script_results.valid_id(request_id):
+        raise HTTPException(404, "Script result not found")
+    try:
+        return script_results.read(token, request_id)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, "Script result unavailable") from None
+
+
 @app.post("/api/generate")
-async def generate_prompt(request: PromptRequest, token: str = Depends(script_access)):
-    provider = provider_key(token, request.gemini_api_key)
+async def generate_prompt(request: PromptRequest, response: Response, token: str = Depends(script_access)):
+    response.headers["Cache-Control"] = "no-store"
+    # Keep long provider I/O off the event loop and out of FastAPI's login/lookup worker pool.
+    # Commit from the worker itself even if the requesting client has disconnected.
+    return await asyncio.to_thread(_submit_generation, request, token)
+
+
+def _submit_generation(request, token):
+    request_id = request.request_id
+    if "request_id" in request.model_fields_set and not script_results.valid_id(request_id):
+        raise HTTPException(400, "Invalid request ID")
     if request.duration is not None and request.duration not in (8, 15):
         raise HTTPException(status_code=400, detail="duration 只支援 8 或 15")
+    provider = provider_key(token, request.gemini_api_key)
+    if request_id is None:
+        return _generate(request, provider)
+    try:
+        ticket, prior = script_results.reserve(token, request_id)
+        if prior is not None:
+            return prior
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, "Script result unavailable") from None
+    try:
+        return script_results.finish(ticket, _generate(request, provider))
+    except Exception:
+        # Reservation is already durable. Never turn a lost write into a fresh paid call.
+        return script_results.pending(request_id)
+
+
+def _generate(request, provider):
     duration = request.duration if request.duration is not None else 15
     system_prompt = SORA_SYSTEM_PROMPT_8S if duration == 8 else SORA_SYSTEM_PROMPT
 
     product = request.product_name
     img_url = request.image_url
-    logger.info(f"收到請求 -> 準備處理商品: {product}（{duration} 秒模式）")
-
+    submitted = False
+    rejected = False
     try:
         logger.info("正在下載圖片並轉換為 Base64...")
         img_response = requests.get(img_url, timeout=15)
@@ -271,21 +326,13 @@ async def generate_prompt(request: PromptRequest, token: str = Depends(script_ac
             "temperature": 0.7
         }
 
-        max_retries = 3
-        api_response = None
-        import time
-        for attempt in range(max_retries):
-            try:
-                api_response = requests.post(defapi_url, headers=headers, json=payload, timeout=60)
-                api_response.raise_for_status()
-                break
-            except requests.exceptions.HTTPError as e:
-                if e.response.status_code >= 500 and attempt < max_retries - 1:
-                    logger.warning(f"DEFAPI 伺服器不穩 (狀態碼: {e.response.status_code})，2 秒後進行第 {attempt + 2} 次重試...")
-                    time.sleep(2)
-                    continue
-                else:
-                    raise
+        # No POST retries or redirected POSTs. A timeout or a gateway error can hide acceptance.
+        submitted = True
+        api_response = requests.post(defapi_url, headers=headers, json=payload,
+                                     timeout=(10, 600), allow_redirects=False)
+        rejected = api_response.status_code in (400, 401, 403, 404, 405, 413, 415, 422, 429)
+        if not 200 <= api_response.status_code < 300:
+            raise ValueError("Provider unavailable")
 
         result_json = api_response.json()
         generated_script = result_json['choices'][0]['message']['content'].strip()
@@ -296,6 +343,10 @@ async def generate_prompt(request: PromptRequest, token: str = Depends(script_ac
 
     except Exception as e:
         logger.error("Script service error %s", type(e).__name__)
+        if request.request_id is not None:
+            if not submitted or rejected:
+                return script_results.failed(request.request_id)
+            return script_results.pending(request.request_id)
         return {"success": False, "prompt": "", "error": {"message": "Script generation failed"}}
 
 @app.get("/keep-alive")
