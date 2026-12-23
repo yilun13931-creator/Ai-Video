@@ -78,7 +78,10 @@ class PromptRequest(BaseModel):
 from diagnostic_events import clean_diagnostic, diagnostic_summary
 from desktop_access import router, owner_only as verify_token, script_access, provider_key
 import script_results
+import remote_workbench
 app.include_router(router)
+app.include_router(remote_workbench.router)
+app.mount("/mobile", remote_workbench.static, name="mobile")
 
 # ==========================================
 # 提示詞大腦（Muse Video 2 矩陣 SOP，2026-12-18 定案版）

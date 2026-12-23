@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 338 154" fill="none">
+<defs>
+<linearGradient id="film" x1="0" y1="0" x2=".9" y2="1"><stop stop-color="#6acbff" stop-opacity=".89"/><stop offset=".52" stop-color="#7461fc"/><stop offset="1" stop-color="#47239d"/></linearGradient>
+<linearGradient id="edge" x2=".65" y2="1"><stop stop-color="#d9fbff"/><stop offset="1" stop-color="#a186ff"/></linearGradient>
+<linearGradient id="flame"><stop stop-color="#4cf0fd" stop-opacity="0"/><stop offset=".4" stop-color="#4cf0fd"/><stop offset=".8" stop-color="#9562ff"/><stop offset="1" stop-color="#9562ff" stop-opacity="0"/></linearGradient>
+<radialGradient id="b"><stop stop-color="#5e30e3" stop-opacity=".85"/><stop offset="1" stop-color="#6043f9" stop-opacity="0"/></radialGradient>
+<g id="frame"><rect x="-61" y="-43" width="122" height="86" rx="16" fill="url(#film)" stroke="url(#edge)" stroke-width="1.4"/>
+<path d="M-48 -33H45M-48 33H45" stroke="#d2dfff" stroke-width="5" stroke-linecap="round" stroke-dasharray="4 10"/></g>
+<path id="shine" d="M0-9C1-2 2-1 9 0 2 1 1 2 0 9-1 2-2 1-9 0-2-1-1-2 0-9" fill="#e1faff"/>
+<path id="wave" d="M-8 122C54 120 75 32 160 65S286 127 349 22" stroke="url(#flame)"/>
+</defs>
+<ellipse cx="169" cy="80" rx="156" ry="78" fill="url(#b)"/>
+<g opacity=".65"><use href="#wave"/><use href="#wave" y="4"/><use href="#wave" y="8"/><use href="#wave" y="12"/><use href="#wave" y="16"/><use href="#wave" y="20"/><use href="#wave" y="24"/></g>
+<g transform="translate(168 76)"><use href="#frame" opacity=".44" transform="rotate(17) translate(16 -11)"/><use href="#frame" opacity=".7" transform="rotate(4) translate(9 -3)"/>
+<g transform="rotate(-10) translate(-11 2)"><use href="#frame"/><path d="M-10-16Q-10-21-5-18L22-3Q27 0 22 3L-5 19Q-10 22-10 16Z" fill="white"/></g></g>
+<use href="#shine" x="87" y="33"/><use href="#shine" x="252" y="106"/><use href="#shine" transform="translate(73 69) scale(.55)"/><use href="#shine" transform="translate(244 29) scale(.65)"/>
+</svg>
