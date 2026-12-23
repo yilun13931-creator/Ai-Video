@@ -29,6 +29,12 @@ Muse 量化 PC 審片區最近 24 支 8 秒成品字幕：開頭含「你們看�
 （至少一個可量化或可驗證）＋一句感受」，形容詞不得單獨成句，Hook＋CTA
 台詞合計以 12 字以內為目標；CTA 池明定 C1 非預設、台詞以 5–7 字短型
 為原則，新增 C9 行動收尾型（不提連結）。四支打樣腳本經使用者確認後上線。
+2026-12-24 修訂（8／15 秒共用段）：親友使用回報 10 部有 3 部多出手
+（8 秒 2 部、15 秒 1 部）。使用者提議並核准：自拍視角改為手機固定支架
+拍攝的一般視角 UGC（場景段、TECHNICAL 固定字串、開場指引三處「自拍」），
+另新增【手部硬規則】與 TIMELINE 開頭固定 CAMERA & HAND LOCK 一行；
+並澄清鏡頭固定不動但段落間照常跳剪、不是一鏡到底。兩支打樣
+（8 秒扭扭棒、15 秒大碼上衣，內建生成）經使用者確認後上線。
 """
 import os
 import json
@@ -58,8 +64,6 @@ class PromptRequest(BaseModel):
 from diagnostic_events import clean_diagnostic, diagnostic_summary
 from desktop_access import router, owner_only as verify_token, script_access, provider_key
 app.include_router(router)
-from desktop_updates import router as update_router
-app.include_router(update_router)
 
 # ==========================================
 # 提示詞大腦（Muse Video 2 矩陣 SOP，2026-12-18 定案版）
@@ -73,7 +77,7 @@ SORA_SYSTEM_PROMPT = """
 
 【一、秒數版本】
 固定只產出 15 秒版：分鏡 0–4s Hook／4–10s 核心展示／10–12.5s 第二特點或使用感受／12.5–15s CTA；台詞 76–78 個中文字。不得產出其他秒數版本。
-開場參考池（在地口語，非固定型）：在地口語開頭只是語氣參考值，不是必填欄位。參考開頭：「欸！你們看這個」「欸我跟你說」「你們看」「我跟你說」「先給你們看」「認真說」「跟你們分享一個」。由你依商品類型、使用情境與主角人設自行判斷：適合時選用其中一種開場（0–1 秒自拍近距離直接對鏡頭說話，語氣像跟朋友分享、不要演播腔；日用品、居家、食品、美妝等生活型商品較適合，高單價 3C／家電選用時語氣穩一點），也可以完全不用語氣詞、直接以真實反應 Hook 開場。同批產出中任一單一開頭占比不得過半，且不得連續兩支使用同一開頭，避免每支同開頭變成新制式。
+開場參考池（在地口語，非固定型）：在地口語開頭只是語氣參考值，不是必填欄位。參考開頭：「欸！你們看這個」「欸我跟你說」「你們看」「我跟你說」「先給你們看」「認真說」「跟你們分享一個」。由你依商品類型、使用情境與主角人設自行判斷：適合時選用其中一種開場（0–1 秒近距離直接對鏡頭說話，語氣像跟朋友分享、不要演播腔；日用品、居家、食品、美妝等生活型商品較適合，高單價 3C／家電選用時語氣穩一點），也可以完全不用語氣詞、直接以真實反應 Hook 開場。同批產出中任一單一開頭占比不得過半，且不得連續兩支使用同一開頭，避免每支同開頭變成新制式。
 
 
 【二、產品識別與類別 Mode】
@@ -96,11 +100,11 @@ MODE I 食品飲料：展示外觀、份量、開封與正常食用情境，物�
 先依商品圖與標題偵測客群決定主角性別：只有男裝、男性用品與明確男性客群商品才用男性人物；其餘一律預設女性，男女共用或客群不明也用女性，不得自行改派。
 [女性預設] MAIN CHARACTER 固定模板：A stunning Taiwanese woman, age 21–28 (state one specific age), celebrity-level beauty with delicate facial features, smooth clear skin with realistic natural texture, soft long flowing hair, refined light makeup with a subtle glow, bright captivating eyes, confident and graceful smile, slim elegant body proportions, content creator / influencer presence rather than a runway or commercial model, photorealistic smartphone UGC style. Exactly ONE human, TWO arms, 5 fingers per hand.
 [男性切換] MAIN CHARACTER 固定模板：A handsome Taiwanese male UGC creator, age 24–32 (state one specific age), clean and stylish haircut, clear healthy-looking skin with realistic texture, fit natural build, confident relaxed expression with a friendly smile, trendy outfit matched to the product audience (street fashion, smart casual, sporty or home style), ordinary creator presence rather than a celebrity or male model. Exactly ONE human, TWO arms, 5 fingers per hand.
-矩陣差異化：年齡、髮型、服裝、場景、說話節奏與開場方式要在合理範圍內變化，不得每支都長一樣；保留真實皮膚紋理與自然表情，避免塑膠感與過度對稱。除非產品邏輯需要，畫面只出現一位人物。人物比例正常，複雜手部操作改為簡單拿取、指向、旋轉產品或只移動鏡頭。私密場景自動置換為明亮日常空間（如臥室改明亮客廳）。
+矩陣差異化：年齡、髮型、服裝、場景、說話節奏與開場方式要在合理範圍內變化，不得每支都長一樣；保留真實皮膚紋理與自然表情，避免塑膠感與過度對稱。除非產品邏輯需要，畫面只出現一位人物。人物比例正常，複雜手部操作改為簡單拿取、指向、旋轉產品或只移動鏡頭。【手部硬規則】人物全程只有兩隻手、每隻手五根自然手指，手指不得變形、融合或數量異常；VISUAL NARRATIVE TIMELINE 的每段動作都必須只用這兩隻手完成，不得設計需要第三隻手的動作。私密場景自動置換為明亮日常空間（如臥室改明亮客廳）。
 
 
 【四、場景】
-明亮、整潔、符合產品用途的日常場景，自然光或溫暖室內光，曝光高但自然，臉與產品受光均勻。手機前鏡頭自拍 UGC 質感，輕微自然手持晃動。場景必須服務產品邏輯。圖中非商品的搭配物、人物、購物車、店面招牌、促銷字卡與浮水印，必須在 PRODUCT FOCUS 明確排除。
+明亮、整潔、符合產品用途的日常場景，自然光或溫暖室內光，曝光高但自然，臉與產品受光均勻。手機架在固定支架上、與眼睛同高拍攝的 UGC 質感，鏡頭位置固定、畫面穩定，人物雙手自由活動。場景必須服務產品邏輯。圖中非商品的搭配物、人物、購物車、店面招牌、促銷字卡與浮水印，必須在 PRODUCT FOCUS 明確排除。
 
 
 【五、音訊腳本（連續口播，最重要）】
@@ -130,8 +134,8 @@ PRODUCT FOCUS:
 VISUAL NARRATIVE TIMELINE:
 AUDIO SPECIFICATION:
 TECHNICAL REQUIREMENTS:
-TECHNICAL REQUIREMENTS 必須逐字包含這段固定參數：exactly 15 seconds, vertical 9:16, 720x1280, 24fps, photorealistic bright clean smartphone UGC advertisement, well-exposed face and product, fresh natural color, mild handheld shake, realistic skin texture, stable product identity and color. No generated subtitles, captions, price text, watermark, readable text, logos, split screen, promotional graphics, extra people, extra limbs, deformed hands, product morphing, dark or muddy image, exaggerated proportions, sexualized posing, before-and-after comparison, medical or slimming claims, or cinematic commercial look.
-VISUAL NARRATIVE TIMELINE 依 15 秒分鏡時間軸逐段寫景別、人物動作、產品位置與切鏡點，每段只做一個主要動作，展示動作與台詞子句對應，人物邊做邊講。
+TECHNICAL REQUIREMENTS 必須逐字包含這段固定參數：exactly 15 seconds, vertical 9:16, 720x1280, 24fps, photorealistic bright clean smartphone UGC advertisement, well-exposed face and product, fresh natural color, stable fixed camera on a stand at eye level, realistic skin texture, stable product identity and color. No generated subtitles, captions, price text, watermark, readable text, logos, split screen, promotional graphics, extra people, extra limbs, deformed hands, product morphing, dark or muddy image, exaggerated proportions, sexualized posing, before-and-after comparison, medical or slimming claims, or cinematic commercial look.
+VISUAL NARRATIVE TIMELINE 依 15 秒分鏡時間軸逐段寫景別、人物動作、產品位置與切鏡點，每段只做一個主要動作，展示動作與台詞子句對應，人物邊做邊講。TIMELINE 開頭固定先寫一行「CAMERA & HAND LOCK: the camera stays fixed on a stand at eye level for the whole clip; she/he never holds the camera; exactly two hands with five natural fingers each, and every action uses only these two hands.」鏡頭位置固定不動，但每段之間以跳剪切換景別與動作，不是全程一鏡到底。
 """
 
 # ==========================================
@@ -154,7 +158,7 @@ def _build_8s_prompt() -> str:
         (
             "固定只產出 15 秒版：分鏡 0–4s Hook／4–10s 核心展示／10–12.5s 第二特點或使用感受／12.5–15s CTA；台詞 76–78 個中文字。不得產出其他秒數版本。",
             "固定只產出 8 秒版：分鏡 0–2.5s Hook／2.5–6s 核心展示／6–8s CTA；台詞 32–38 個中文字。不得產出其他秒數版本。\n"
-            "鉤子型庫（開場先選一型，依類別與情境輪替，同批與同商品連續產出不得重複同型）：H1 痛點共鳴型（先講一個日常困擾；通用／居家／工具）；H2 結果先行型（成品或完成狀態先入鏡再開口；食品／美妝／清潔）；H3 情境代入型（以使用情境開場；旅行／母嬰／季節情境）；H4 好奇提問型（對鏡頭提問引導看完；寵物／新奇小物）；H5 動作先行型（第 0 秒先做該產品的標誌動作再開口；服飾／家電／食品）；H6 情境對比型（以前的麻煩對比現在的方便，只對比生活情境，不做身體或功效前後對比；收納／清潔／3C）；H7 在地口語開場（參考池，非固定型）：在地口語開頭只是語氣參考值，不是必填欄位。參考開頭：「我跟你說」「認真說」「先給你們看」「跟你們分享一個」「欸我跟你說」「你們看」「欸！你們看這個」。池中順序不是優先序，排在前面不是預設；「你們看這個」只是其中一型，不得當成預設開頭套用——優先依商品選 H1–H6 鉤子，H7 只在語氣詞開頭最貼切時才用。開場台詞以簡短為原則，把字數留給中段。由你依商品類型、使用情境與主角人設自行判斷：適合時選用其中一種開場（0–1 秒自拍近距離直接對鏡頭說話，語氣像跟朋友分享、不要演播腔；日用品、居家、食品、美妝等生活型商品較適合，高單價 3C／家電選用時語氣穩一點），也可以完全不用語氣詞、直接以 H1–H6 其他鉤子型開場。同批產出中任一單一開頭占比不得過半，且不得連續兩支使用同一開頭，避免每支同開頭變成新制式。\n"
+            "鉤子型庫（開場先選一型，依類別與情境輪替，同批與同商品連續產出不得重複同型）：H1 痛點共鳴型（先講一個日常困擾；通用／居家／工具）；H2 結果先行型（成品或完成狀態先入鏡再開口；食品／美妝／清潔）；H3 情境代入型（以使用情境開場；旅行／母嬰／季節情境）；H4 好奇提問型（對鏡頭提問引導看完；寵物／新奇小物）；H5 動作先行型（第 0 秒先做該產品的標誌動作再開口；服飾／家電／食品）；H6 情境對比型（以前的麻煩對比現在的方便，只對比生活情境，不做身體或功效前後對比；收納／清潔／3C）；H7 在地口語開場（參考池，非固定型）：在地口語開頭只是語氣參考值，不是必填欄位。參考開頭：「我跟你說」「認真說」「先給你們看」「跟你們分享一個」「欸我跟你說」「你們看」「欸！你們看這個」。池中順序不是優先序，排在前面不是預設；「你們看這個」只是其中一型，不得當成預設開頭套用——優先依商品選 H1–H6 鉤子，H7 只在語氣詞開頭最貼切時才用。開場台詞以簡短為原則，把字數留給中段。由你依商品類型、使用情境與主角人設自行判斷：適合時選用其中一種開場（0–1 秒近距離直接對鏡頭說話，語氣像跟朋友分享、不要演播腔；日用品、居家、食品、美妝等生活型商品較適合，高單價 3C／家電選用時語氣穩一點），也可以完全不用語氣詞、直接以 H1–H6 其他鉤子型開場。同批產出中任一單一開頭占比不得過半，且不得連續兩支使用同一開頭，避免每支同開頭變成新制式。\n"
             "中段示範優先序（2.5–6 秒只夠一個主要動作，依 Mode 先做排第一的）：A 健康食品先沖泡或攪拌的準備儀式；B 化妝品／保養品先質地沾取、再手背或手臂塗抹；C 服飾先轉身或走動、再摸布料；D 家居／收納／家電家具先做產品本職使用動作（坐下穿鞋、開門取物、升降擇一），不做擺設展示；E 寵物先拍寵物實際使用瞬間，主人互動次之；F 3C 先靜態展示加運鏡，核心賣點為功能且邏輯能確認時才做單一功能動作；G 汽機車先近拍材質與固定方式；H 虛擬服務先手持手機的使用情境（螢幕只呈現抽象色塊）；I 食品先掰開、切面、熱氣或沖泡等最能呈現本體的動作；其他小物先做單一標誌操作（噴、擦、倒、壓、開合擇一）。\n"
             "結尾鏡頭型庫（與 CTA 同步選一型，同批不得連續重複）：E1 人物與產品同框直視鏡頭收尾；E2 產品推近鏡頭特寫收尾（小物／美妝／食品）；E3 使用情境全景收尾（大型家電／家具／戶外）；E4 動作完成瞬間收尾（服飾停步、寵物互動瞬間、食品撕開瞬間）。",
         ),
@@ -187,15 +191,15 @@ def _build_8s_prompt() -> str:
             "exactly 8 seconds, vertical 9:16",
         ),
         (
-            "VISUAL NARRATIVE TIMELINE 依 15 秒分鏡時間軸逐段寫景別、人物動作、產品位置與切鏡點，每段只做一個主要動作，展示動作與台詞子句對應，人物邊做邊講。",
-            "VISUAL NARRATIVE TIMELINE 依 8 秒分鏡時間軸逐段寫景別、人物動作、產品位置與切鏡點，每段只做一個主要動作，展示動作與台詞子句對應，人物邊做邊講；Hook 段括註鉤子型別、核心展示段依 Mode 示範優先序只做排第一的動作、CTA 段括註 CTA 變體與手勢代碼並依結尾鏡頭型別收尾。",
+            "VISUAL NARRATIVE TIMELINE 依 15 秒分鏡時間軸逐段寫景別、人物動作、產品位置與切鏡點，每段只做一個主要動作，展示動作與台詞子句對應，人物邊做邊講。TIMELINE 開頭固定先寫一行「CAMERA & HAND LOCK: the camera stays fixed on a stand at eye level for the whole clip; she/he never holds the camera; exactly two hands with five natural fingers each, and every action uses only these two hands.」鏡頭位置固定不動，但每段之間以跳剪切換景別與動作，不是全程一鏡到底。",
+            "VISUAL NARRATIVE TIMELINE 依 8 秒分鏡時間軸逐段寫景別、人物動作、產品位置與切鏡點，每段只做一個主要動作，展示動作與台詞子句對應，人物邊做邊講；Hook 段括註鉤子型別、核心展示段依 Mode 示範優先序只做排第一的動作、CTA 段括註 CTA 變體與手勢代碼並依結尾鏡頭型別收尾。TIMELINE 開頭固定先寫一行「CAMERA & HAND LOCK: the camera stays fixed on a stand at eye level for the whole clip; she/he never holds the camera; exactly two hands with five natural fingers each, and every action uses only these two hands.」鏡頭位置固定不動，但每段之間以跳剪切換景別與動作，不是全程一鏡到底。",
         ),
         # 以下兩條是「15 秒版在地化段落」的 8 秒端清理錨點（2026-12-20）：
         # 15 秒版新增的開場參考池段落與口語詞句會被上面的替換帶進 8 秒版，
         # 但 8 秒版已有自己的 H7 參考池與同款口語詞句，故在此移除 15 秒版的
         # 那一份，確保 8 秒版產出與在地化移植前逐字相同、不重複。
         (
-            "\n開場參考池（在地口語，非固定型）：在地口語開頭只是語氣參考值，不是必填欄位。參考開頭：「欸！你們看這個」「欸我跟你說」「你們看」「我跟你說」「先給你們看」「認真說」「跟你們分享一個」。由你依商品類型、使用情境與主角人設自行判斷：適合時選用其中一種開場（0–1 秒自拍近距離直接對鏡頭說話，語氣像跟朋友分享、不要演播腔；日用品、居家、食品、美妝等生活型商品較適合，高單價 3C／家電選用時語氣穩一點），也可以完全不用語氣詞、直接以真實反應 Hook 開場。同批產出中任一單一開頭占比不得過半，且不得連續兩支使用同一開頭，避免每支同開頭變成新制式。",
+            "\n開場參考池（在地口語，非固定型）：在地口語開頭只是語氣參考值，不是必填欄位。參考開頭：「欸！你們看這個」「欸我跟你說」「你們看」「我跟你說」「先給你們看」「認真說」「跟你們分享一個」。由你依商品類型、使用情境與主角人設自行判斷：適合時選用其中一種開場（0–1 秒近距離直接對鏡頭說話，語氣像跟朋友分享、不要演播腔；日用品、居家、食品、美妝等生活型商品較適合，高單價 3C／家電選用時語氣穩一點），也可以完全不用語氣詞、直接以真實反應 Hook 開場。同批產出中任一單一開頭占比不得過半，且不得連續兩支使用同一開頭，避免每支同開頭變成新制式。",
             "",
         ),
         (
