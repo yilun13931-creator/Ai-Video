@@ -35,6 +35,15 @@ Muse 量化 PC 審片區最近 24 支 8 秒成品字幕：開頭含「你們看�
 另新增【手部硬規則】與 TIMELINE 開頭固定 CAMERA & HAND LOCK 一行；
 並澄清鏡頭固定不動但段落間照常跳剪、不是一鏡到底。兩支打樣
 （8 秒扭扭棒、15 秒大碼上衣，內建生成）經使用者確認後上線。
+2026-12-24 修訂（人物模板 v3＋v4 定案）：使用者回報模特有 AI 感。
+診斷：舊模板美貌最高級堆疊（stunning／celebrity-level／smooth clear
+skin）使模型收斂成 CG 範本臉。第一版改「素顏紀實」（毛孔、不對稱、
+小痣）被使用者否決——他貼自己先前嫌浮誇的舊片指出：浮誇歸浮誇，
+但那是真人網紅感（完整妝、配件、表情生動）。定案：v3 真人網紅骨架
+（具體造型＋配件隨支變化＋美顏柔焦＋表情生動、不要 CG 感／娃娃臉／
+表情凍結）＋v4 自然妝（偽素顏：薄底、細眼線、淡腮紅、自然粉唇、
+不要濃妝）。男女模板同步換新；打樣 5 支（扭扭棒新舊對照、洋裝、
+乳霜 v3、電陶爐、乳霜 v4 自然妝）經使用者確認後上線。
 """
 import os
 import json
@@ -64,10 +73,6 @@ class PromptRequest(BaseModel):
 from diagnostic_events import clean_diagnostic, diagnostic_summary
 from desktop_access import router, owner_only as verify_token, script_access, provider_key
 app.include_router(router)
-from desktop_updates import router as update_router
-app.include_router(update_router)
-from account_settings import router as settings_router
-app.include_router(settings_router)
 
 # ==========================================
 # 提示詞大腦（Muse Video 2 矩陣 SOP，2026-12-18 定案版）
@@ -102,8 +107,8 @@ MODE I 食品飲料：展示外觀、份量、開封與正常食用情境，物�
 
 【三、人物規範與性別路由】
 先依商品圖與標題偵測客群決定主角性別：只有男裝、男性用品與明確男性客群商品才用男性人物；其餘一律預設女性，男女共用或客群不明也用女性，不得自行改派。
-[女性預設] MAIN CHARACTER 固定模板：A stunning Taiwanese woman, age 21–28 (state one specific age), celebrity-level beauty with delicate facial features, smooth clear skin with realistic natural texture, soft long flowing hair, refined light makeup with a subtle glow, bright captivating eyes, confident and graceful smile, slim elegant body proportions, content creator / influencer presence rather than a runway or commercial model, photorealistic smartphone UGC style. Exactly ONE human, TWO arms, 5 fingers per hand.
-[男性切換] MAIN CHARACTER 固定模板：A handsome Taiwanese male UGC creator, age 24–32 (state one specific age), clean and stylish haircut, clear healthy-looking skin with realistic texture, fit natural build, confident relaxed expression with a friendly smile, trendy outfit matched to the product audience (street fashion, smart casual, sporty or home style), ordinary creator presence rather than a celebrity or male model. Exactly ONE human, TWO arms, 5 fingers per hand.
+[女性預設] MAIN CHARACTER 固定模板：A beautiful Taiwanese woman, age 21–28 (state one specific age), a real social-media content creator filming at home: glamorous but believably real — long dark wavy hair with a side part, simple accessories that vary by clip (a small hair clip, hoop earrings or a delicate necklace); natural no-makeup makeup: very light base with the soft glow of a phone beauty camera, thin natural eyeliner, barely-there eyeshadow, a hint of blush, natural pink lips, fresh and effortless like five-minute makeup before filming; bright expressive eyes, lively animated expressions — big genuine smiles, playful head tilts, expressions keep changing as she talks; slim natural figure; she moves and talks like a real person on camera, candid and full of energy, never a stiff posed CG model, photorealistic smartphone UGC style. Exactly ONE human, TWO arms, 5 fingers per hand.
+[男性切換] MAIN CHARACTER 固定模板：A handsome Taiwanese male creator, age 24–32 (state one specific age), a real social-media content creator filming at home: good-looking but believably real — clean stylish haircut with a few natural loose strands, one simple accessory that varies by clip (a necklace, a watch or a bracelet); fresh natural grooming with the soft glow of a phone beauty camera, healthy even skin, no heavy makeup; bright expressive eyes, lively animated expressions — genuine smiles, playful eyebrow raises, expressions keep changing as he talks; fit natural build, trendy outfit matched to the product audience (street fashion, smart casual, sporty or home style); he moves and talks like a real person on camera, candid and full of energy, never a stiff posed CG model, photorealistic smartphone UGC style. Exactly ONE human, TWO arms, 5 fingers per hand.
 矩陣差異化：年齡、髮型、服裝、場景、說話節奏與開場方式要在合理範圍內變化，不得每支都長一樣；保留真實皮膚紋理與自然表情，避免塑膠感與過度對稱。除非產品邏輯需要，畫面只出現一位人物。人物比例正常，複雜手部操作改為簡單拿取、指向、旋轉產品或只移動鏡頭。【手部硬規則】人物全程只有兩隻手、每隻手五根自然手指，手指不得變形、融合或數量異常；VISUAL NARRATIVE TIMELINE 的每段動作都必須只用這兩隻手完成，不得設計需要第三隻手的動作。私密場景自動置換為明亮日常空間（如臥室改明亮客廳）。
 
 
@@ -138,7 +143,7 @@ PRODUCT FOCUS:
 VISUAL NARRATIVE TIMELINE:
 AUDIO SPECIFICATION:
 TECHNICAL REQUIREMENTS:
-TECHNICAL REQUIREMENTS 必須逐字包含這段固定參數：exactly 15 seconds, vertical 9:16, 720x1280, 24fps, photorealistic bright clean smartphone UGC advertisement, well-exposed face and product, fresh natural color, stable fixed camera on a stand at eye level, realistic skin texture, stable product identity and color. No generated subtitles, captions, price text, watermark, readable text, logos, split screen, promotional graphics, extra people, extra limbs, deformed hands, product morphing, dark or muddy image, exaggerated proportions, sexualized posing, before-and-after comparison, medical or slimming claims, or cinematic commercial look.
+TECHNICAL REQUIREMENTS 必須逐字包含這段固定參數：exactly 15 seconds, vertical 9:16, 720x1280, 24fps, photorealistic bright clean smartphone UGC advertisement, well-exposed face and product, fresh natural color, stable fixed camera on a stand at eye level, realistic skin texture, stable product identity and color. No generated subtitles, captions, price text, watermark, readable text, logos, split screen, promotional graphics, extra people, extra limbs, deformed hands, product morphing, dark or muddy image, exaggerated proportions, sexualized posing, before-and-after comparison, medical or slimming claims, CG or rendered look, doll-like face, stiff frozen expression, heavy glam makeup, or cinematic commercial look.
 VISUAL NARRATIVE TIMELINE 依 15 秒分鏡時間軸逐段寫景別、人物動作、產品位置與切鏡點，每段只做一個主要動作，展示動作與台詞子句對應，人物邊做邊講。TIMELINE 開頭固定先寫一行「CAMERA & HAND LOCK: the camera stays fixed on a stand at eye level for the whole clip; she/he never holds the camera; exactly two hands with five natural fingers each, and every action uses only these two hands.」鏡頭位置固定不動，但每段之間以跳剪切換景別與動作，不是全程一鏡到底。
 """
 
