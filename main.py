@@ -43,9 +43,8 @@ skin）使模型收斂成 CG 範本臉。第一版改「素顏紀實」（毛孔
 （具體造型＋配件隨支變化＋美顏柔焦＋表情生動、不要 CG 感／娃娃臉／
 表情凍結）＋v4 自然妝（偽素顏：薄底、細眼線、淡腮紅、自然粉唇、
 不要濃妝）。男女模板同步換新；打樣 5 支（扭扭棒新舊對照、洋裝、
-乳霜 v3、電陶爐、乳霜 v4 自然妝）經使用者確認後上線。
+乳霜 v3、電陶爐、乳霜 v4 自然妝）經使用者確認後上線。同日使用者補充定調髮型：多變沒關係、網美長髮為主即可——女生髮型錨改為「長髮為主＋同家族變化（直髮／柔捲／中分／長馬尾）」。
 """
-import asyncio
 import os
 import json
 import re
@@ -55,10 +54,7 @@ import base64
 import uvicorn
 import logging
 from datetime import date, datetime, timedelta, timezone
-from fastapi import FastAPI, Header, HTTPException, Depends, Request, Response
-from fastapi.exception_handlers import request_validation_exception_handler
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, Header, HTTPException, Depends, Request
 from pydantic import BaseModel
 from typing import Optional
 
@@ -73,15 +69,10 @@ class PromptRequest(BaseModel):
     gemini_api_key: Optional[str] = None
     action: str = "generate_sora_prompt"
     duration: Optional[int] = None
-    request_id: Optional[str] = None
 
 from diagnostic_events import clean_diagnostic, diagnostic_summary
 from desktop_access import router, owner_only as verify_token, script_access, provider_key
-import script_results
-import remote_workbench
 app.include_router(router)
-app.include_router(remote_workbench.router)
-app.mount("/mobile", remote_workbench.static, name="mobile")
 
 # ==========================================
 # 提示詞大腦（Muse Video 2 矩陣 SOP，2026-12-18 定案版）
@@ -95,7 +86,7 @@ SORA_SYSTEM_PROMPT = """
 
 【一、秒數版本】
 固定只產出 15 秒版：分鏡 0–4s Hook／4–10s 核心展示／10–12.5s 第二特點或使用感受／12.5–15s CTA；台詞 76–78 個中文字。不得產出其他秒數版本。
-開場參考池（在地口語，非固定型）：在地口語開頭只是語氣參考值，不是必填欄位。參考開頭：「欸！你們看這個」「欸我跟你說」「你們看」「我跟你說」「先給你們看」「認真說」「跟你們分享一個」。由你依商品類型、使用情境與主角人設自行判斷：適合時選用其中一種開場（0–1 秒近距離直接對鏡頭說話，語氣像跟朋友分享、不要演播腔；日用品、居家、食品、美妝等生活型商品較適合，高單價 3C／家電選用時語氣穩一點），也可以完全不用語氣詞、直接以真實反應 Hook 開場。同批產出中任一單一開頭占比不得過半，且不得連續兩支使用同一開頭，避免每支同開頭變成新制式。
+開場參考池（在地口語，非固定型）：在地口語開頭只是語氣參考值，不是必填欄位。開頭第一句由你自己判斷，不要套用現成句型：可以是跟朋友分享的口吻、看到產品當下的驚嘆反應、或直接丟出使用情境的鉤子，哪一種最像真人當下會講的話就用哪一種，也可以沒有語氣詞。以下詞彙只是台灣在地口語的範例，讓你知道在地說法的味道與語感，不是句子菜單、不要照抄原句：「哇賽」「天啊」「不會吧」「真的假的」「等一下」「太誇張了」「我跟你說」「認真說」「跟你們分享一個」這類說法與語氣；你要用自己的話、依當下情境重新說。寫完開頭自己檢查一次：這句是不是最保險、最常見的那種開頭？如果是，換一個更貼當下情境的說法。由你依商品類型、使用情境與主角人設自行判斷開場方式（0–1 秒近距離直接對鏡頭說話，語氣像跟朋友分享、不要演播腔；日用品、居家、食品、美妝等生活型商品較適合，高單價 3C／家電選用時語氣穩一點），也可以完全不用語氣詞、直接以真實反應 Hook 開場。同批產出中任一單一開頭占比不得過半，且不得連續兩支使用同一開頭，避免每支同開頭變成新制式。
 
 
 【二、產品識別與類別 Mode】
@@ -116,7 +107,7 @@ MODE I 食品飲料：展示外觀、份量、開封與正常食用情境，物�
 
 【三、人物規範與性別路由】
 先依商品圖與標題偵測客群決定主角性別：只有男裝、男性用品與明確男性客群商品才用男性人物；其餘一律預設女性，男女共用或客群不明也用女性，不得自行改派。
-[女性預設] MAIN CHARACTER 固定模板：A beautiful Taiwanese woman, age 21–28 (state one specific age), a real social-media content creator filming at home: glamorous but believably real — long dark wavy hair with a side part, simple accessories that vary by clip (a small hair clip, hoop earrings or a delicate necklace); natural no-makeup makeup: very light base with the soft glow of a phone beauty camera, thin natural eyeliner, barely-there eyeshadow, a hint of blush, natural pink lips, fresh and effortless like five-minute makeup before filming; bright expressive eyes, lively animated expressions — big genuine smiles, playful head tilts, expressions keep changing as she talks; slim natural figure; she moves and talks like a real person on camera, candid and full of energy, never a stiff posed CG model, photorealistic smartphone UGC style. Exactly ONE human, TWO arms, 5 fingers per hand.
+[女性預設] MAIN CHARACTER 固定模板：A beautiful Taiwanese woman, age 21–28 (state one specific age), a real social-media content creator filming at home: glamorous but believably real — long dark hair as her signature influencer look — usually long wavy hair with a side part, varying naturally between clips (straight, soft curls, a middle part or a long ponytail), long hair staying the main look; simple accessories that vary by clip (a small hair clip, hoop earrings or a delicate necklace); natural no-makeup makeup: very light base with the soft glow of a phone beauty camera, thin natural eyeliner, barely-there eyeshadow, a hint of blush, natural pink lips, fresh and effortless like five-minute makeup before filming; bright expressive eyes, lively animated expressions — big genuine smiles, playful head tilts, expressions keep changing as she talks; slim natural figure; she moves and talks like a real person on camera, candid and full of energy, never a stiff posed CG model, photorealistic smartphone UGC style. Exactly ONE human, TWO arms, 5 fingers per hand.
 [男性切換] MAIN CHARACTER 固定模板：A handsome Taiwanese male creator, age 24–32 (state one specific age), a real social-media content creator filming at home: good-looking but believably real — clean stylish haircut with a few natural loose strands, one simple accessory that varies by clip (a necklace, a watch or a bracelet); fresh natural grooming with the soft glow of a phone beauty camera, healthy even skin, no heavy makeup; bright expressive eyes, lively animated expressions — genuine smiles, playful eyebrow raises, expressions keep changing as he talks; fit natural build, trendy outfit matched to the product audience (street fashion, smart casual, sporty or home style); he moves and talks like a real person on camera, candid and full of energy, never a stiff posed CG model, photorealistic smartphone UGC style. Exactly ONE human, TWO arms, 5 fingers per hand.
 矩陣差異化：年齡、髮型、服裝、場景、說話節奏與開場方式要在合理範圍內變化，不得每支都長一樣；保留真實皮膚紋理與自然表情，避免塑膠感與過度對稱。除非產品邏輯需要，畫面只出現一位人物。人物比例正常，複雜手部操作改為簡單拿取、指向、旋轉產品或只移動鏡頭。【手部硬規則】人物全程只有兩隻手、每隻手五根自然手指，手指不得變形、融合或數量異常；VISUAL NARRATIVE TIMELINE 的每段動作都必須只用這兩隻手完成，不得設計需要第三隻手的動作。私密場景自動置換為明亮日常空間（如臥室改明亮客廳）。
 
@@ -217,7 +208,7 @@ def _build_8s_prompt() -> str:
         # 但 8 秒版已有自己的 H7 參考池與同款口語詞句，故在此移除 15 秒版的
         # 那一份，確保 8 秒版產出與在地化移植前逐字相同、不重複。
         (
-            "\n開場參考池（在地口語，非固定型）：在地口語開頭只是語氣參考值，不是必填欄位。參考開頭：「欸！你們看這個」「欸我跟你說」「你們看」「我跟你說」「先給你們看」「認真說」「跟你們分享一個」。由你依商品類型、使用情境與主角人設自行判斷：適合時選用其中一種開場（0–1 秒近距離直接對鏡頭說話，語氣像跟朋友分享、不要演播腔；日用品、居家、食品、美妝等生活型商品較適合，高單價 3C／家電選用時語氣穩一點），也可以完全不用語氣詞、直接以真實反應 Hook 開場。同批產出中任一單一開頭占比不得過半，且不得連續兩支使用同一開頭，避免每支同開頭變成新制式。",
+            "\n開場參考池（在地口語，非固定型）：在地口語開頭只是語氣參考值，不是必填欄位。開頭第一句由你自己判斷，不要套用現成句型：可以是跟朋友分享的口吻、看到產品當下的驚嘆反應、或直接丟出使用情境的鉤子，哪一種最像真人當下會講的話就用哪一種，也可以沒有語氣詞。以下詞彙只是台灣在地口語的範例，讓你知道在地說法的味道與語感，不是句子菜單、不要照抄原句：「哇賽」「天啊」「不會吧」「真的假的」「等一下」「太誇張了」「我跟你說」「認真說」「跟你們分享一個」這類說法與語氣；你要用自己的話、依當下情境重新說。寫完開頭自己檢查一次：這句是不是最保險、最常見的那種開頭？如果是，換一個更貼當下情境的說法。由你依商品類型、使用情境與主角人設自行判斷開場方式（0–1 秒近距離直接對鏡頭說話，語氣像跟朋友分享、不要演播腔；日用品、居家、食品、美妝等生活型商品較適合，高單價 3C／家電選用時語氣穩一點），也可以完全不用語氣詞、直接以真實反應 Hook 開場。同批產出中任一單一開頭占比不得過半，且不得連續兩支使用同一開頭，避免每支同開頭變成新制式。",
             "",
         ),
         (
@@ -234,67 +225,18 @@ def _build_8s_prompt() -> str:
 
 SORA_SYSTEM_PROMPT_8S = _build_8s_prompt()
 
-@app.exception_handler(RequestValidationError)
-async def _redact_generation_errors(request: Request, exc: RequestValidationError):
-    if request.url.path == "/api/generate":
-        return JSONResponse({"detail": "Invalid script request"}, status_code=422,
-                            headers={"Cache-Control": "no-store"})
-    return await request_validation_exception_handler(request, exc)
-
-
-@app.get("/api/script-results/{request_id}")
-def script_result(request_id: str, response: Response, token: str = Depends(script_access)):
-    response.headers["Cache-Control"] = "no-store"
-    if not script_results.valid_id(request_id):
-        raise HTTPException(404, "Script result not found")
-    try:
-        return script_results.read(token, request_id)
-    except HTTPException:
-        raise
-    except Exception:
-        raise HTTPException(503, "Script result unavailable") from None
-
-
 @app.post("/api/generate")
-async def generate_prompt(request: PromptRequest, response: Response, token: str = Depends(script_access)):
-    response.headers["Cache-Control"] = "no-store"
-    # Keep long provider I/O off the event loop and out of FastAPI's login/lookup worker pool.
-    # Commit from the worker itself even if the requesting client has disconnected.
-    return await asyncio.to_thread(_submit_generation, request, token)
-
-
-def _submit_generation(request, token):
-    request_id = request.request_id
-    if "request_id" in request.model_fields_set and not script_results.valid_id(request_id):
-        raise HTTPException(400, "Invalid request ID")
+async def generate_prompt(request: PromptRequest, token: str = Depends(script_access)):
+    provider = provider_key(token, request.gemini_api_key)
     if request.duration is not None and request.duration not in (8, 15):
         raise HTTPException(status_code=400, detail="duration 只支援 8 或 15")
-    provider = provider_key(token, request.gemini_api_key)
-    if request_id is None:
-        return _generate(request, provider)
-    try:
-        ticket, prior = script_results.reserve(token, request_id)
-        if prior is not None:
-            return prior
-    except HTTPException:
-        raise
-    except Exception:
-        raise HTTPException(503, "Script result unavailable") from None
-    try:
-        return script_results.finish(ticket, _generate(request, provider))
-    except Exception:
-        # Reservation is already durable. Never turn a lost write into a fresh paid call.
-        return script_results.pending(request_id)
-
-
-def _generate(request, provider):
     duration = request.duration if request.duration is not None else 15
     system_prompt = SORA_SYSTEM_PROMPT_8S if duration == 8 else SORA_SYSTEM_PROMPT
 
     product = request.product_name
     img_url = request.image_url
-    submitted = False
-    rejected = False
+    logger.info(f"收到請求 -> 準備處理商品: {product}（{duration} 秒模式）")
+
     try:
         logger.info("正在下載圖片並轉換為 Base64...")
         img_response = requests.get(img_url, timeout=15)
@@ -329,13 +271,21 @@ def _generate(request, provider):
             "temperature": 0.7
         }
 
-        # No POST retries or redirected POSTs. A timeout or a gateway error can hide acceptance.
-        submitted = True
-        api_response = requests.post(defapi_url, headers=headers, json=payload,
-                                     timeout=(10, 600), allow_redirects=False)
-        rejected = api_response.status_code in (400, 401, 403, 404, 405, 413, 415, 422, 429)
-        if not 200 <= api_response.status_code < 300:
-            raise ValueError("Provider unavailable")
+        max_retries = 3
+        api_response = None
+        import time
+        for attempt in range(max_retries):
+            try:
+                api_response = requests.post(defapi_url, headers=headers, json=payload, timeout=60)
+                api_response.raise_for_status()
+                break
+            except requests.exceptions.HTTPError as e:
+                if e.response.status_code >= 500 and attempt < max_retries - 1:
+                    logger.warning(f"DEFAPI 伺服器不穩 (狀態碼: {e.response.status_code})，2 秒後進行第 {attempt + 2} 次重試...")
+                    time.sleep(2)
+                    continue
+                else:
+                    raise
 
         result_json = api_response.json()
         generated_script = result_json['choices'][0]['message']['content'].strip()
@@ -346,10 +296,6 @@ def _generate(request, provider):
 
     except Exception as e:
         logger.error("Script service error %s", type(e).__name__)
-        if request.request_id is not None:
-            if not submitted or rejected:
-                return script_results.failed(request.request_id)
-            return script_results.pending(request.request_id)
         return {"success": False, "prompt": "", "error": {"message": "Script generation failed"}}
 
 @app.get("/keep-alive")
