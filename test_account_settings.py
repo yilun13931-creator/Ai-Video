@@ -50,8 +50,10 @@ class SettingsTest(unittest.TestCase):
         app.include_router(settings.router)
         self.client = self.enterContext(TestClient(app))
 
-    def request(self, body=None, *, who="owner", status=200, url=PATH, content=None):
+    def request(self, body=None, *, who="owner", status=200, url=PATH, content=None, projects=False):
         headers = {"Authorization": "Bearer mv1_" + who} if who is not None else {}
+        if projects:
+            headers["X-Muse-Groq-Projects"] = "1"
         if who == "legacy":
             headers["Authorization"] = "Bearer legacy"
         if content is not None:
@@ -89,6 +91,76 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(self.request(), result)
         self.assertEqual(self.request({"revision": 1, "values": {}}), {"revision": 2, "values": {}})
         self.assertEqual(self.request(who="member"), other)
+
+    def test_project_roundtrip_legacy_clients_and_removal(self):
+        initial = {"groq.api_key": "selected"}
+        self.request({"revision": 0, "values": initial})
+        self.assertEqual(self.request(projects=True), {"revision": 1, "values": initial})
+        raw = json.dumps({"name": "字幕", "others": [["B", TEST_VALUE]]}, ensure_ascii=False)
+        full = {**initial, "groq.projects": raw}
+        payload = {"revision": 1, "values": full}
+        self.request(payload, status=400)  # Old clients cannot write the extension.
+        self.assertEqual(self.request(payload, projects=True), {"revision": 2, "values": full})
+        self.assertEqual(self.request(), {"revision": 2, "values": initial})
+        changed = {"groq.api_key": "replaced", "notion.database_id": "other"}
+        self.assertEqual(self.request({"revision": 2, "values": changed}),
+                         {"revision": 3, "values": changed})
+        self.assertEqual(self.request(projects=True),
+                         {"revision": 3, "values": {**changed, "groq.projects": raw}})
+        self.assertEqual(self.request({"revision": 3, "values": {}}), {"revision": 4, "values": {}})
+        self.assertEqual(self.request(projects=True)["values"], {"groq.projects": raw})
+        self.request({"revision": 4, "values": initial}, projects=True)
+        self.assertEqual(self.request(projects=True), self.request())
+        self.assertEqual(self.request()["values"], initial)
+
+    def test_projects_isolated_encrypted_and_revision_checked(self):
+        raw = json.dumps({"name": "synthetic-label-alpha", "others": [["beta", TEST_VALUE]]})
+        values = {"groq.projects": raw}
+        self.request({"revision": 0, "values": values}, projects=True)
+        row = self.row()
+        for needle in (TEST_VALUE.encode(), b"synthetic-label-alpha"):
+            self.assertNotIn(needle, row[2])
+            self.assertNotIn(needle, (Path(self.folder) / "login.sqlite3").read_bytes())
+        self.assertEqual(self.request(projects=True, who="member"), EMPTY)
+        self.request(projects=True, who="expired", status=403)
+        self.request(projects=True, who="disabled", status=403)
+        self.request(EMPTY, status=409, projects=True)
+        self.request(EMPTY, status=409)
+        self.assertEqual(self.row(), row)
+        self.assertEqual(self.request(projects=True), {"revision": 1, "values": values})
+        self.execute("UPDATE account_settings SET subject='subject-member'")
+        self.request(projects=True, who="member", status=503)
+        self.request({"revision": 1, "values": {}}, who="member", status=503)
+
+    def test_project_validation_never_echoes_or_replaces(self):
+        values = {"groq.projects": json.dumps({"name": "Only", "others": []})}
+        self.request({"revision": 0, "values": values}, projects=True)
+        row = self.row()
+        bad = [None, "{" + TEST_VALUE, "[]", "null", "x" * 4097,
+               '{"name":"a","name":"b","others":[]}', '{"name":"a","others":{},"extra":1}',
+               '{"name":"a","others":null}', '{"name":1,"others":[]}', '{"name":"a"}',
+               '{"name":"a","others":[],"extra":0}', '{"name":"\\ud800","others":[]}']
+        bad.extend(json.dumps({"name": n, "others": [["B", TEST_VALUE]]})
+                   for n in ("", " ", " B", "B ", "b", "B"))
+        bad.extend(json.dumps({"name": "A", "others": other}) for other in (
+            ["ab"], [None], [["A"]], [["B", TEST_VALUE, 1]], [["", TEST_VALUE]],
+            [["B ", TEST_VALUE]], [["B", ""]], [["B", " key"]], [["B", "key "]],
+            [["B", 2]], [[3, TEST_VALUE]], [["Straße", TEST_VALUE], ["STRASSE", "second"]]))
+        for invalid in bad:
+            self.request({"revision": 1, "values": {"groq.projects": invalid}}, projects=True, status=400)
+        self.assertEqual(self.row(), row)
+        self.assertEqual(self.request(projects=True)["values"], values)
+
+    def test_legacy_save_with_hidden_projects_over_size_keeps_original(self):
+        raw = json.dumps({"name": "A", "others": [["B", "x" * 4000]]})
+        full = {"groq.projects": raw}
+        self.request({"revision": 0, "values": full}, projects=True)
+        row = self.row()
+        large = {name: "v" * 4096 for name in sorted(settings.FIELDS)[:7]}
+        large["shopee.telegram_chat_id"] = "z" * 800
+        self.request({"revision": 1, "values": large}, status=413)
+        self.assertEqual(self.row(), row)
+        self.assertEqual(self.request(projects=True)["values"], full)
 
     def test_unauthorized_or_inactive(self):
         for who, code in [(None, 401), ("legacy", 403), ("disabled", 403), ("expired", 403), ("unknown", 403)]:

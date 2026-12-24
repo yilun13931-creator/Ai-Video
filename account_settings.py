@@ -22,6 +22,8 @@ FIELDS = frozenset({
     "r2.endpoint", "r2.access_key_id", "r2.secret_access_key", "r2.bucket_name",
     "r2.public_url", "shopee.telegram_bot_token", "shopee.telegram_chat_id",
 })
+_PROJECTS = "groq.projects"
+_PROJECT_FIELDS = FIELDS | {_PROJECTS}
 _HEADERS = {"Cache-Control": "no-store"}
 
 
@@ -40,18 +42,45 @@ def _json(data):
     return json.loads(data.decode("utf-8"), object_pairs_hook=_object)
 
 
-def _encoded(values):
-    if type(values) is not dict or not values.keys() <= FIELDS:
+def _project_text(value):
+    if type(value) is not str or not value or value.strip() != value:
+        raise ValueError
+    value.encode("utf-8")  # Reject lone surrogates escaped inside the nested JSON.
+    return value
+
+
+def _validate_projects(raw):
+    # The selected key stays in groq.api_key. Store just its label and the
+    # named alternatives together in the same encrypted account revision.
+    item = json.loads(raw, object_pairs_hook=_object)
+    if (type(item) is not dict or item.keys() != {"name", "others"}
+            or type(item["others"]) is not list):
+        raise ValueError
+    names = {_project_text(item["name"]).casefold()}
+    for pair in item["others"]:
+        if type(pair) is not list or len(pair) != 2:
+            raise ValueError
+        name = _project_text(pair[0]).casefold()
+        _project_text(pair[1])
+        if name in names:
+            raise ValueError
+        names.add(name)
+
+
+def _encoded(values, *, projects):
+    if type(values) is not dict or not values.keys() <= (_PROJECT_FIELDS if projects else FIELDS):
         raise ValueError
     if any(type(v) is not str or len(v) > 4096 for v in values.values()):
         raise ValueError
+    if _PROJECTS in values:
+        _validate_projects(values[_PROJECTS])
     data = json.dumps(values, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(data) > MAX_BYTES:
         raise ValueError
     return data
 
 
-async def _body(request):
+async def _body(request, projects):
     # Parse here, not as a FastAPI model. Validation failures must never echo credentials.
     body = bytearray()
     async for chunk in request.stream():
@@ -65,7 +94,7 @@ async def _body(request):
         revision = item["revision"]
         if type(revision) is not int or not 0 <= revision < MAX_REVISION:
             raise ValueError
-        return revision, item["values"], _encoded(item["values"])
+        return revision, item["values"], _encoded(item["values"], projects=projects)
     except (ValueError, RecursionError):
         raise HTTPException(400) from None
 
@@ -82,7 +111,7 @@ def _aad(subject, revision):
     return json.dumps(["desktop-settings-v1", subject, revision], separators=(",", ":")).encode("ascii")
 
 
-def _settings(authorization, change):
+def _settings(authorization, change, projects):
     import desktop_access
     with closing(desktop_access.connection()) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -107,11 +136,21 @@ def _settings(authorization, change):
                     or type(ciphertext) is not bytes or not 16 <= len(ciphertext) <= MAX_BYTES + 16):
                 raise ValueError
             values = _json(cipher.decrypt(nonce, ciphertext, _aad(subject, revision)))
-            _encoded(values)
+            _encoded(values, projects=True)
         if change is not None:
-            expected, values, data = change
+            expected, updated, data = change
             if expected != revision:
                 raise HTTPException(409)
+            # Legacy clients replace all 15 known fields on every save.
+            # Preserve fields they cannot see, inside the same transaction.
+            if not projects and _PROJECTS in values:
+                updated[_PROJECTS] = values[_PROJECTS]
+                try:
+                    data = _encoded(updated, projects=True)
+                except ValueError:
+                    # Both inputs were validated. Their combined size can exceed the cap.
+                    raise HTTPException(413) from None
+            values = updated
             revision += 1
             nonce = secrets.token_bytes(12)
             if db.execute("SELECT 1 FROM account_settings WHERE nonce=?", (nonce,)).fetchone():
@@ -121,6 +160,8 @@ def _settings(authorization, change):
                        "ON CONFLICT(subject) DO UPDATE SET revision=excluded.revision, "
                        "nonce=excluded.nonce, ciphertext=excluded.ciphertext",
                        (subject, revision, nonce, ciphertext))
+    if not projects:
+        values.pop(_PROJECTS, None)
     return {"revision": revision, "values": values}
 
 
@@ -130,8 +171,9 @@ async def settings(request: Request):
     try:
         if request.url.query:
             raise HTTPException(400)
-        change = await _body(request) if request.method == "PUT" else None
-        result = await run_in_threadpool(_settings, request.headers.get("authorization"), change)
+        projects = request.headers.getlist("x-muse-groq-projects") == ["1"]
+        change = await _body(request, projects) if request.method == "PUT" else None
+        result = await run_in_threadpool(_settings, request.headers.get("authorization"), change, projects)
         return JSONResponse(result, headers=_HEADERS)
     except HTTPException as exc:
         return _reply(exc.status_code, {
