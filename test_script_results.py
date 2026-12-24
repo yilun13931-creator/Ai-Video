@@ -69,6 +69,72 @@ class ScriptResultsTest(unittest.TestCase):
         self.assertNotIn("private-detail", response.text)
         return response.json()
 
+    def provider_text(self):
+        return self.provider.call_args.kwargs["json"]["messages"][0]["content"][0]["text"]
+
+    def test_duration_uses_corresponding_packaged_prompt(self):
+        folder = Path(main.__file__).resolve().parent / "prompts"
+        for duration in (8, 15):
+            with self.subTest(duration=duration):
+                prompt = (folder / f"{duration}s.txt").read_text(encoding="utf-8-sig")
+                self.assertTrue(prompt.strip())
+                value = self.call("POST", duration=duration, legacy=True)
+                self.assertTrue(value["success"])
+                self.assertEqual(value["duration"], duration)
+                self.assertTrue(self.provider_text().startswith(prompt + "\n\n"))
+
+    def test_prompt_files_are_literal_and_independent(self):
+        folder = Path(self.root)
+        short = '\n8 秒 "單獨" {product} \\n\n'
+        (folder / "8s.txt").write_bytes(short.encode("utf-8-sig"))
+        (folder / "15s.txt").write_bytes(b"long\r\n")
+        with patch.object(main, "_PROMPTS", folder):
+            self.call("POST", duration=8, legacy=True)
+            self.assertTrue(self.provider_text().startswith(short + "\n\n"))
+            (folder / "15s.txt").write_bytes(b"completely different")
+            self.call("POST", duration=8, legacy=True)
+            self.assertTrue(self.provider_text().startswith(short + "\n\n"))
+            (folder / "8s.txt").unlink()
+            response = self.client.post("/api/generate", json={
+                "image_url": "https://example.invalid/image", "product_name": "synthetic-title"
+            }, headers={"Authorization": "Bearer mv1_owner"})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["duration"], 15)
+            self.assertTrue(self.provider_text().startswith("completely different\n\n"))
+
+    def test_bad_prompt_is_local_to_one_duration_and_never_submits(self):
+        folder = Path(self.root)
+        (folder / "15s.txt").write_bytes(b"long")
+        with patch.object(main, "_PROMPTS", folder):
+            for data in (None, b"   \n", b"\xff"):
+                with self.subTest(data=data):
+                    if data is not None:
+                        (folder / "8s.txt").write_bytes(data)
+                    self.rid = uuid.uuid4().hex
+                    self.assertEqual(self.call("POST", duration=8), results.failed(self.rid))
+                    self.assertEqual(self.call(), results.failed(self.rid))
+            self.image.assert_not_called()
+            self.provider.assert_not_called()
+            self.assertEqual(self.client.get("/mobile/").status_code, 200)
+            self.assertEqual(self.client.get("/api/remote/config").status_code, 200)
+            self.assertTrue(self.call("POST", duration=15, legacy=True)["success"])
+            self.provider.assert_called_once()
+
+    def test_prompt_edit_cannot_rebill_or_hide_a_saved_result(self):
+        folder = Path(self.root)
+        file = folder / "8s.txt"
+        file.write_bytes(b"old")
+        with patch.object(main, "_PROMPTS", folder):
+            first = self.call("POST", duration=8)
+            self.assertTrue(first["success"])
+            file.write_bytes(b"new")
+            self.assertEqual(self.call("POST", duration=8), first)
+            file.unlink()
+            self.assertEqual(self.call(), first)
+            self.assertEqual(self.call("POST", duration=8), first)
+            self.provider.assert_called_once()
+            self.image.assert_called_once()
+
     def test_encrypted_success_and_replay_after_new_session(self):
         self.call(status=404)
         first = self.call("POST")
