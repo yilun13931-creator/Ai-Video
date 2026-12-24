@@ -61,7 +61,7 @@ const startNotes={scripts:'從雲端控制台讀取待處理商品。',single:'�
 const dataPages=['cloud','velo','earnings','reviews'];
 let epoch=0, screen='login', auth=false, devices=[], email='', pc=null, state=null, online=false;
 let config={}, jobId='', lastRender='', polling=false, active=null, latest=0, serial=0, noticeTimer;
-let listing=null, selected=new Map(), consumed=new Set(), gis, registration;
+let pendingRead=null, listing=null, selected=new Map(), consumed=new Set(), gis, registration;
 const connected=()=>Boolean(auth && online && pc && navigator.onLine && Date.now()-latest<20000);
 function notify(message='',kind='',duration=0) {
   clearTimeout(noticeTimer);
@@ -96,7 +96,7 @@ async function api(path, body, timeout=13000) {
   } finally {clearTimeout(timer);}
 }
 function clearSession() {
-  epoch++; serial++; auth=false; online=false; devices=[]; email=''; state=pc=listing=active=null;
+  epoch++; serial++; auth=false; online=false; devices=[]; email=''; state=pc=listing=active=pendingRead=null;
   selected.clear(); consumed.clear(); latest=0; lastRender=''; screen='login';
   nav.hidden=true; $('device').replaceChildren(); dismiss(); view.replaceChildren(); notify();
 }
@@ -237,6 +237,7 @@ async function command(action,args) {
   if(!canSend())return;
   const id=uuid(), token=epoch, start=Date.now(), isRead=readOnly(action);
   active=id;
+  let completed=false;
   notify(isRead?'正在向電腦讀取資料…':'正在送出操作…');
   try {
     try {await api('command',{device:pc.id,id,action,args});}
@@ -248,8 +249,10 @@ async function command(action,args) {
     while(token===epoch && Date.now()-start<110000){
       await sleep(Date.now()-start<9000?1100:2800);
       if(token!==epoch)return;
+      const remaining=110000-(Date.now()-start);
+      if(remaining<=0)break;
       let reply;
-      try {reply=await api('result/'+id);}
+      try {reply=await api('result/'+id,undefined,Math.min(13000,remaining));}
       catch(e){
         if(token!==epoch||expired(e))return;
         if(!navigator.onLine || e.status===403)break;
@@ -260,6 +263,7 @@ async function command(action,args) {
       if(reply.status==='done' && reply.result) {
         const r=reply.result;
         if(!r.ok){notify(r.message||'電腦未完成操作，請核對目前進度。','warn');return;}
+        completed=true;
         notify(isRead?'':(r.message||'電腦已回應，請查看最新進度。'),'good',5000);
         return r;
       }
@@ -268,11 +272,25 @@ async function command(action,args) {
     }
     if(token===epoch)notify(isRead?'未取得資料，稍後可重新讀取。':'尚未確認操作結果，請先查看電腦進度。系統不會重送。','warn');
   }finally {
-    if(token===epoch){active=null;poll();}
+    if(token===epoch&&active===id){
+      active=null;
+      const next=pendingRead;
+      pendingRead=null;
+      poll();
+      // Only the last visible data page may read. Never replay the completed operation.
+      if(next?.epoch===epoch && next.serial===serial && next.key===screen && readOnly(screen)){
+        if(isRead||completed)loadData(next.page,next.query,next.filter);
+        else view.replaceChildren(stack(empty('請先核對上方操作結果，再讀取這一頁。'),
+          btn('讀取資料',()=>go(next.key),'primary')));
+      }
+    }
   }
 }
 function go(page,id='') {
   if(!auth)return;
+  // A second tap must not invalidate the read whose result this page still needs.
+  if(active && screen===page && readOnly(page))return;
+  pendingRead=null;
   if(screen!==page||page==='velo'){selected.clear();listing=null;}
   screen=page;jobId=id;lastRender='';serial++;dismiss();scrollTo(0,0);
   nav.hidden=false;
@@ -281,10 +299,8 @@ function go(page,id='') {
     if(key===page || (key==='home'&&page==='task') || (key==='more'&&['history','earnings'].includes(page)))b.setAttribute('aria-current','page');
     return b;
   }));
-  if(dataPages.includes(page)) {
-    if(active){view.replaceChildren(stack(empty('正在等候電腦回覆。完成後可再讀取這一頁。'),btn('讀取資料',()=>go(page),'primary')));return;}
-    loadData();
-  }else if(page==='more')more();
+  if(readOnly(page))loadData();
+  else if(page==='more')more();
   else renderState();
 }
 const allJobs=()=>Array.isArray(state?.jobs)?state.jobs:[];
@@ -449,8 +465,12 @@ async function loadData(page=1,query='',filter='') {
   if(!dataPages.includes(key))return;
   const heading=el('h1','title',key==='velo'?'Velo 商品池':key==='cloud'?'雲端控制台':pages[key]);
   const retry=btn('重新讀取',async()=>{await poll();if(n===serial)loadData(page,query,filter);},'soft','refresh');
-  if(!connected()||active){
-    view.replaceChildren(stack(heading,empty(active?'請等候前一項操作回覆。':'請先確認電腦工作台在線。'),retry));return;
+  if(active){
+    pendingRead={epoch,serial:n,key,page,query,filter};
+    view.replaceChildren(stack(heading,empty('前一項操作結束後，會自動讀取這一頁。')));return;
+  }
+  if(!connected()){
+    view.replaceChildren(stack(heading,empty('請先確認電腦工作台在線。'),retry));return;
   }
   view.replaceChildren(stack(heading,empty('正在向電腦讀取資料…')));
   const outcome=await command(key,{page,query,filter});

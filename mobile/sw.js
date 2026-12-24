@@ -1,6 +1,6 @@
 'use strict';
 // Only the public app shell is available offline. API responses and media bypass this cache.
-const cacheName='muse-mobile-shell-1';
+const cacheName='muse-mobile-shell-2';
 const shell=['/mobile/','/mobile/app.css','/mobile/app.js','/mobile/mark.svg','/mobile/motion.svg',
   '/mobile/manifest.webmanifest','/mobile/icon-180.png','/mobile/icon-192.png','/mobile/icon-512.png'];
 self.addEventListener('install',event=>event.waitUntil((async()=>{
