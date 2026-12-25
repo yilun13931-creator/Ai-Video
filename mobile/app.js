@@ -68,14 +68,31 @@ function notify(message='',kind='',duration=0) {
   signal.hidden=!message; signal.textContent=message; signal.className=kind;
   if(duration) noticeTimer=setTimeout(()=>notify(),duration);
 }
-function dismiss() { if(sheet.open)sheet.close(); sheet.replaceChildren(); }
+// Review controls only live for this device session. Close before showing another dialog.
+let reviewRun=null,reviewVideo=null,reviewSound={rate:1,volume:1,muted:false};
+function closeReviewVideo(){
+  const v=reviewVideo;if(!v)return;
+  reviewVideo=null;
+  v.pause();v.removeAttribute('src');v.load();
+}
+function dismiss() {
+  reviewRun=null;closeReviewVideo();
+  sheet.classList.toggle('reviewSheet',false);
+  if(sheet.open)sheet.close();
+  sheet.replaceChildren();
+}
+function leaveSheet(){
+  const run=reviewRun;
+  dismiss();
+  if(run?.dirty&&run.n===serial&&screen==='reviews')loadData(run.start,run.query,run.filter);
+}
 function modal(name,...nodes) {
   dismiss();
   const head=title(name);head.id='sheet-title';
-  sheet.append(div('row head',head,glyph('close','關閉',dismiss)),stack(...nodes));
+  sheet.append(div('row head',head,glyph('close','關閉',leaveSheet)),stack(...nodes));
   sheet.showModal(); sheet.scrollTop=0;
 }
-sheet.addEventListener('cancel',()=>sheet.replaceChildren());
+sheet.addEventListener('cancel',e=>{e.preventDefault();leaveSheet();});
 function confirmAction(heading, explanation, action, caption='確認', risk=false) {
   modal(heading,text(explanation,'pre'),btn(caption,()=>{dismiss();action();},risk?'danger':'primary'),btn('取消',dismiss));
 }
@@ -171,7 +188,7 @@ async function enter() {
   pick(devices.find(x=>x.online)||devices[0]||null);
 }
 function pick(device) {
-  epoch++;serial++;dismiss();pc=device;state=null;online=false;latest=0;active=null;selected.clear();consumed.clear();
+  epoch++;serial++;dismiss();reviewSound={rate:1,volume:1,muted:false};pc=device;state=null;online=false;latest=0;active=null;selected.clear();consumed.clear();
   notify();deviceButton();go('home');if(pc)poll();
 }
 async function chooseDevice() {
@@ -491,6 +508,14 @@ async function loadData(page=1,query='',filter='') {
   }
   if(summary)area.append(text(summary,'panel pre'));
   area.append(row(text('共 '+total+' 筆'),text(count?'第 '+listing.page+' / '+count+' 頁':'')));
+  if(key==='reviews'&&(items.some(reviewable)||listing.page<count)){
+    area.append(btn('連續審片',()=>{
+      if(n!==serial||active)return;
+      reviewRun={n,query,filter,start:listing.page,page:listing.page,more:listing.page<count,
+        queue:items.filter(reviewable),reasons:listing.reasons||[],seen:new Set(),done:0,skipped:0};
+      advanceReviews(reviewRun);
+    },'primary','reviews'));
+  }
   const products=key==='velo';
   const list=div(products?'grid':'stack');
   if(!items.length)area.append(empty(query||filter?'目前沒有符合條件的項目。':'目前沒有資料。'));
@@ -542,40 +567,211 @@ async function loadData(page=1,query='',filter='') {
   }
   view.replaceChildren(area);updateCount();scrollTo(0,0);
 }
-function details(x,key,n){
-  const media=secureUrl(x.video),nodes=[];
-  if(media){
-    const video=el('video');video.controls=true;video.playsInline=true;video.preload='metadata';video.src=media;
-    video.addEventListener('error',()=>video.replaceWith(text('影片無法播放，請改用電腦審片。','warn')));
-    nodes.push(video);
+// Keep the current search and page. Only the desktop can accept a decision.
+const reviewable=x=>x.can_review===true&&x.id&&secureUrl(x.video);
+const liveRun=run=>run===reviewRun&&run.n===serial&&screen==='reviews';
+const reviewCount=run=>'已處理 '+run.done+' 支 · 略過 '+run.skipped+' 支';
+function runSheet(run,...nodes){
+  modal('連續審片',...nodes);
+  reviewRun=run;
+}
+function endRun(run,message){
+  runSheet(run,text(message,'pre'),text(reviewCount(run)),btn('返回清單',leaveSheet,'primary'));
+}
+async function advanceReviews(run){
+  if(!liveRun(run))return;
+  run.current=null;
+  for(;;){
+    const next=run.queue.find(x=>!run.seen.has(x.id));
+    if(next){
+      run.current=next;
+      details(next,'reviews',run.n,run);
+      return;
+    }
+    if(!run.more){
+      endRun(run,[run.message,'本輪已到清單末尾。略過的影片仍在待審清單。'].filter(Boolean).join('\n'));
+      return;
+    }
+    // Accepted items leave the list. Refill the same page before moving forward.
+    const page=run.page+(run.shifted?0:1);
+    runSheet(run,text('正在讀取下一支…'),text(reviewCount(run)));
+    const reply=await command('reviews',{page,query:run.query,filter:run.filter});
+    if(!liveRun(run))return;
+    const data=reply?.data;
+    if(!data){endRun(run,signal.textContent||'未取得下一頁，請回清單重新讀取。');return;}
+    run.page=data.page;run.more=data.page<data.pages;run.shifted=false;
+    run.queue=data.items.filter(reviewable);
+    run.reasons=data.reasons||[];
   }
+}
+function reviewControls(video){
+  // Keep native controls for timeline, pause and fullscreen, including on iPhone.
+  const prefs=reviewSound;
+  const rates=[0.5,1,1.5,2];
+  const speed=optionSelect(rates.map(value=>({label:value+'×',value})),'播放速度');
+  speed.value=String(prefs.rate);
+  video.loop=true;
+  video.defaultPlaybackRate=video.playbackRate=prefs.rate;
+  speed.onchange=()=>{prefs.rate=video.defaultPlaybackRate=video.playbackRate=Number(speed.value);};
+  video.addEventListener('ratechange',()=>{
+    if(video!==reviewVideo||video.playbackRate<=0)return;
+    prefs.rate=video.playbackRate;
+    // The browser's own speed menu may also offer other values.
+    if(!Array.from(speed.options).some(x=>Number(x.value)===prefs.rate))
+      speed.add(new Option(prefs.rate+'×',String(prefs.rate)));
+    speed.value=String(prefs.rate);
+  });
+  const jump=by=>{
+    if(Number.isFinite(video.duration))
+      video.currentTime=Math.max(0,Math.min(video.duration,video.currentTime+by));
+  };
+  const back=btn('倒退 1 秒',()=>jump(-1)),forward=btn('快轉 1 秒',()=>jump(1));
+  back.disabled=forward.disabled=true;
+  video.addEventListener('durationchange',()=>{
+    back.disabled=forward.disabled=!Number.isFinite(video.duration)||video.duration<=0;
+  });
+  video.addEventListener('keydown',e=>{
+    if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
+      e.preventDefault();jump(e.key==='ArrowLeft'?-1:1);
+    }
+  });
+
+  // Detect writable volume on this unplayed element. Safari can delegate it to hardware.
+  let writable=false;
+  try{video.volume=0.5;writable=video.volume===0.5;if(writable)video.volume=prefs.volume;}catch{}
+  video.muted=prefs.muted;
+  const level=field('音量','range'),percent=el('span','muted');
+  level.min=0;level.max=100;
+  const mute=btn('',()=>{
+    if(writable&&video.volume===0){video.volume=1;video.muted=false;}
+    else video.muted=!video.muted;
+    audioChanged();
+  });
+  function audioChanged(){
+    const silent=video.muted||(writable&&video.volume===0);
+    mute.textContent=silent?'取消靜音':'靜音';
+    mute.classList.toggle('soft',silent);
+    if(writable){
+      level.value=String(Math.round(video.volume*100));
+      percent.textContent=level.value+'%';
+      level.style.setProperty('--level',level.value+'%');
+      prefs.volume=video.volume;
+    }
+    prefs.muted=video.muted;
+  }
+  level.oninput=()=>{video.volume=Number(level.value)/100;video.muted=false;audioChanged();};
+  video.addEventListener('volumechange',()=>{if(video===reviewVideo)audioChanged();});
+  audioChanged();
+  const sound=writable?row(mute,level,percent):row(mute,text('使用手機音量鍵調整音量','muted'));
+  return div('reviewTools',div('reviewSteps',back,forward,speed),sound);
+}
+function details(x,key,n,run=null){
+  const media=secureUrl(x.video),nodes=[];
+  let preview=null;
+  if(media){
+    const video=el('video');video.controls=true;video.playsInline=true;video.preload='metadata';
+    nodes.push(video);
+    const tools=key==='reviews'?reviewControls(video):null;
+    if(tools){preview=video;nodes.push(tools);}
+    video.addEventListener('error',()=>{
+      if(video===reviewVideo)closeReviewVideo();
+      tools?.remove();
+      video.replaceWith(text('影片無法播放，請改用電腦審片。','warn'));
+    });
+    video.src=media;
+  }
+  if(run)nodes.push(text([run.message,reviewCount(run)].filter(Boolean).join(' · '),'muted'));
+  const actionsAt=nodes.length;
   const pic=picture(x.image,'productImage');if(pic)nodes.push(pic);
   if(x.status)nodes.push(el('span','tag',x.status));
   if(x.subtitle)nodes.push(text(x.subtitle,'sub pre'));
   if(x.detail)nodes.push(text(x.detail,'pre'));
   if(key==='reviews'&&media&&x.can_review===true){
-    const reasons=listing.reasons||[];
+    const reasons=run?run.reasons:listing.reasons||[];
+    const current=()=>n===serial&&(!run||(liveRun(run)&&run.current===x));
     const decide=async(decision,reason)=>{
-      if(n!==serial)return;
+      if(!current())return;
+      if(run)run.dirty=true;
       const result=await command('review',{id:x.id,decision,reason});
-      if(!result||n!==serial)return;
-      view.replaceChildren(stack(title('審片'),text(result.message||'電腦已處理這支影片。','panel pre'),btn('繼續審片',()=>go('reviews'),'primary')));
+      if(!current())return;
+      if(run){
+        if(result?.ok!==true){
+          endRun(run,signal.textContent||'未確認審片結果，請回清單核對。');
+          return;
+        }
+        run.seen.add(x.id);run.done++;run.shifted=true;
+        run.message=result.message;
+        advanceReviews(run);
+      }else if(result){
+        view.replaceChildren(stack(title('審片'),text(result.message||'電腦已處理這支影片。','panel pre'),btn('繼續審片',()=>go('reviews'),'primary')));
+      }
     };
-    nodes.push(btn('通過審片',()=>{
-      if(!canSend())return;
-      confirmAction('通過這支影片？',x.title+'\n\n通過後可在電腦安排上架。',()=>decide('pass',''),'確認通過');
-    },'primary','check'));
+    function ask(heading,explanation,action,caption,risk=false){
+      if(!current())return;
+      if(!canSend()){
+        const warning=sheet.querySelector('.reviewWarning')||text('','warn reviewWarning');
+        warning.textContent=signal.textContent;
+        sheet.lastElementChild.prepend(warning);sheet.scrollTop=0;
+        return;
+      }
+      sheet.querySelector('.reviewWarning')?.remove();
+      if(!run){confirmAction(heading,explanation,action,caption,risk);return;}
+      // Keep the paused video and selection if the reviewer cancels.
+      preview.pause();
+      const content=sheet.lastElementChild,scroll=sheet.scrollTop;
+      content.hidden=true;
+      const panel=stack(title(heading),text(explanation,'pre'),
+        btn(caption,e=>{
+          if(!current()||!e.currentTarget.isConnected)return;
+          panel.replaceChildren(text('等待電腦確認審片結果…'));
+          action();
+        },risk?'danger':'primary'),
+        btn('取消',()=>{panel.remove();content.hidden=false;sheet.scrollTop=scroll;}));
+      sheet.append(panel);sheet.scrollTop=0;
+    }
+    const pass=btn('通過審片',()=>{
+      ask('通過這支影片？',x.title+'\n\n通過後可在電腦安排上架。',()=>decide('pass',''),'確認通過');
+    },'primary','check');
+    if(run){
+      const skip=btn('略過此支',()=>{
+        if(!current()||active)return;
+        run.seen.add(x.id);run.skipped++;run.message='';
+        advanceReviews(run);
+      },'','next');
+      nodes.splice(actionsAt,0,div('reviewActions',pass,skip));
+    }else nodes.push(pass);
     if(reasons.length){
       const reason=optionSelect([{label:'選擇回報原因',value:''},...reasons],'回報原因');
-      nodes.push(reason,btn('回報問題',()=>{
+      const report=btn('回報問題',()=>{
         if(!reason.value){reason.focus();return;}
-        if(!canSend())return;
         const code=reason.value;
-        confirmAction('回報這支影片？',x.title+'\n\n'+reason.selectedOptions[0].text,()=>decide('report',code),'確認回報');
-      },'danger'));
+        ask('回報這支影片？',x.title+'\n\n'+reason.selectedOptions[0].text,()=>decide('report',code),'確認回報');
+      },'danger');
+      if(run)nodes.splice(actionsAt+1,0,div('field',reason,report));
+      else nodes.push(reason,report);
     }
   }else if(key==='reviews')nodes.push(text('請在電腦工作台查看這支影片。','warn'));
   modal(x.title,...nodes);
+  reviewRun=run;
+  if(preview){
+    reviewVideo=preview;
+    sheet.classList.toggle('reviewSheet',true);
+    const heading=$('sheet-title');
+    // A long title must not cover the controls in the sticky header.
+    if(heading.scrollHeight>heading.clientHeight){
+      const name=text(x.title,'pre');
+      const image=sheet.querySelector('.productImage');
+      if(image)image.before(name);
+      else sheet.lastElementChild.append(name);
+    }
+    // Safari may need a fresh tap after waiting for the desktop to confirm.
+    preview.play().catch(error=>{
+      if(preview===reviewVideo&&error.name==='NotAllowedError'){
+        const hint=text('點一下影片開始播放','muted');
+        preview.after(hint);preview.addEventListener('play',()=>hint.remove(),{once:true});
+      }
+    });
+  }
 }
 
 function installGuide(){
