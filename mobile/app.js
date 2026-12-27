@@ -115,6 +115,7 @@ async function api(path, body, timeout=13000) {
 function clearSession() {
   epoch++; serial++; auth=false; online=false; devices=[]; email=''; state=pc=listing=active=pendingRead=null;
   selected.clear(); consumed.clear(); latest=0; lastRender=''; screen='login';
+  updateCadence();
   nav.hidden=true; $('device').replaceChildren(); dismiss(); view.replaceChildren(); notify();
 }
 function expired(error) {
@@ -310,6 +311,7 @@ function go(page,id='') {
   pendingRead=null;
   if(screen!==page||page==='velo'){selected.clear();listing=null;}
   screen=page;jobId=id;lastRender='';serial++;dismiss();scrollTo(0,0);
+  updateCadence();
   nav.hidden=false;
   nav.replaceChildren(...['home','velo','reviews','cloud','more'].map(key=>{
     const b=btn(pages[key],()=>go(key),'',key);
@@ -322,6 +324,7 @@ function go(page,id='') {
 }
 const allJobs=()=>Array.isArray(state?.jobs)?state.jobs:[];
 function renderState(){
+  updateCadence();
   if(!['home','task','history'].includes(screen))return;
   const job=allJobs().find(x=>x.id===jobId);
   const key=JSON.stringify([screen,connected(),screen==='task'?job:screen==='history'?state?.history:allJobs(),!!state]);
@@ -331,6 +334,139 @@ function renderState(){
   else if(screen==='history')historyPage();
   else taskPage(job);
 }
+// Render the same batch the PC is running. No independent counter, command or local storage.
+let pollClock, pollPeriod = 0;
+function updateCadence(){
+  const watching = auth && pc && !document.hidden && connected() &&
+    (screen==='home' || screen==='task') && allJobs().some(j=>
+      j.action==='produce' && j.busy && (screen==='home' || j.id===jobId));
+  const interval=watching ? 1000 : 4000;
+  if(interval===pollPeriod)return;
+  if(pollPeriod)clearInterval(pollClock);
+  pollPeriod=interval;
+  pollClock=setInterval(poll,interval);
+}
+function batchInfo(job){
+  const p=job.production;
+  return job.action==='produce' && p?.total>0 && Array.isArray(p.rows) ? p : null;
+}
+function batchMeter(p){
+  const ratio=Math.floor(100*p.completed/p.total);
+  const fill=el('span','film-fill');
+  fill.style.width=ratio+'%';
+  const rail=div('film-meter',fill);
+  rail.setAttribute('role','progressbar');
+  rail.setAttribute('aria-label','本批已完成');
+  rail.setAttribute('aria-valuemin','0');
+  rail.setAttribute('aria-valuemax',String(p.total));
+  rail.setAttribute('aria-valuenow',String(p.completed));
+  return rail;
+}
+function batchTone(job,p){
+  return job.busy && connected() ? ' is-live' :
+    !job.busy && p.completed===p.total ? ' is-done' : '';
+}
+function batchCard(job,p){
+  const label=connected()?job.status:'上次進度';
+  const count=el('strong','',p.completed+' / '+p.total+' 支');
+  const state=el('span','tag',el('i','dot'),label);
+  return btn(div('flex',row(div('tight',icon('batch'),job.name),state),
+      row(count,el('span','sub','剩餘 '+p.remaining+' 支'),icon('next')),batchMeter(p)),
+    ()=>go('task',job.id),'film-mini'+batchTone(job,p));
+}
+function batchStats(job,p){
+  const tone=batchTone(job,p);
+  const pct=Math.floor(100*p.completed/p.total);
+  const stat=(label,value,skin='')=>div('film-stat',el('span','',label),el('b',value?skin:'',value));
+  return div('film-stats'+tone,
+    row(div('tight',el('i','dot'),connected()?job.status:'離線 · 上次進度'),
+        el('span','film-mode',p.stages?.length===3?'全部步驟':(p.stages||[]).map(k=>filmNames[k]).join(' · '))),
+    row(div('film-count',el('b','',p.completed),el('span','','/ '+p.total+' 支完成')),
+        el('strong','film-percent',pct+'%')),
+    batchMeter(p),
+    div('film-numbers',stat('剩餘',p.remaining),stat('失敗',p.failed,'film-red'),
+        stat('待核對',p.review,'warn'),stat('略過',p.skipped,'warn')));
+}
+const filmNames={script:'腳本',video:'影片',caption:'字幕'};
+const filmLights={done:'完成',running:'進行中',failed:'失敗',pending:'待處理'};
+function filmLamp(name,value){
+  const kind=Object.prototype.hasOwnProperty.call(filmLights,value)?value:'pending';
+  const mark=kind==='done'?icon('check'):kind==='failed'?el('b','','!'):el('i','dot');
+  return div('film-light '+kind, mark, filmNames[name],el('span','film-sr',filmLights[kind]));
+}
+function filmPhoto(source){
+  const holder=div('film-photo',icon('velo'));
+  const url=secureUrl(source);
+  if(!url){holder.title='沒有商品圖';return holder;}
+  const image=el('img');
+  image.alt='商品縮圖';
+  image.decoding='async';
+  image.loading='lazy';
+  image.referrerPolicy='no-referrer';
+  image.onerror=()=>{image.remove();holder.title='無法載入商品圖';};
+  image.onload=()=>image.classList.add('ready');
+  holder.append(image);
+  image.src=url;
+  return holder;
+}
+function paintFilm(holder,item,i,live,stages){
+  const signature=JSON.stringify([item,live,stages]);
+  if(holder._signature===signature)return;
+  holder._signature=signature;
+  if(!holder.firstChild || holder._image!==item.image){
+    const photo=filmPhoto(item.image);
+    holder._image=item.image;
+    if(holder.firstChild)holder.firstChild.replaceWith(photo);
+    else holder.append(photo);
+  }
+  const step=Object.keys(filmNames).find(k=>item[k]==='running');
+  const captions={failed:'失敗',skipped:'已略過',review:'待核對',complete:'已完成'};
+  const kind=Object.prototype.hasOwnProperty.call(captions,item.result)?item.result:step && live?'running':'pending';
+  const label=captions[kind] || (step && live ? filmNames[step]+'製作中' : item.status || '待處理');
+  const line=div('film-title',el('span','film-id',String(i+1).padStart(2,'0')),el('strong','',item.title||'未命名商品'));
+  const tag=div('film-label '+kind,label,item.code && el('span','film-code',item.code));
+  const info=div('film-info',line,tag);
+  const lamps=div('film-lights',...Object.keys(filmNames).map(k=>
+    filmLamp(k, !live && item[k]==='running'?'pending':item[k])));
+  if(holder.children.length===1)holder.append(info,lamps);
+  else {holder.children[1].replaceWith(info);holder.children[2].replaceWith(lamps);}
+}
+// Stable nodes keep scrolling, decoded images and error placeholders across polls.
+// A different batch or device always starts with a new list.
+function filmPage(job,p){
+  let content=view.querySelector('.film-page');
+  if(!content || content._batch!==job.id || content._epoch!==epoch){
+    content=stack(backHeading(job.name),div('film-summary'),row(title('商品進度'),el('small','','依製片順序')),
+      div('film-list'),div('film-log'));
+    content.classList.add('film-page');
+    content._batch=job.id;content._epoch=epoch;
+    view.replaceChildren(content);
+  }
+  const summary=content.querySelector('.film-summary');
+  const stateKey=JSON.stringify([job.busy,job.status,connected(),p.completed,p.total,p.remaining,p.failed,p.review,p.skipped,p.stages]);
+  if(stateKey!==summary._key){
+    summary._key=stateKey;summary.replaceChildren(batchStats(job,p));
+  }
+  const list=content.querySelector('.film-list');
+  p.rows.forEach((item,i)=>{
+    let holder=list.children[i];
+    if(!holder){holder=div('film-item');list.append(holder);}
+    paintFilm(holder,item,i,job.busy&&connected(),p.stages);
+  });
+  while(list.children.length>p.rows.length)list.lastChild.remove();
+  const log=content.querySelector('.film-log');
+  const logKey=JSON.stringify(job.lines);
+  if(logKey!==log._key){
+    log._key=logKey;
+    const opened=!!log.querySelector('details[open]');
+    log.replaceChildren();
+    if(job.lines?.length){
+      const details=el('details','panel',el('summary','','詳細執行紀錄'),div('lines',...job.lines.map(x=>text(x,'pre'))));
+      details.open=opened;log.append(details);
+    }
+  }
+}
+
 function dashboard(){
   if(!pc){
     view.replaceChildren(stack(el('h1','','連接電腦'),empty('請在電腦工作台開啟「手機遠端」，再從這裡選擇電腦。'),
@@ -344,6 +480,8 @@ function dashboard(){
     const b=btn([tile(id),name],()=>startJob(id));b.disabled=!connected();return b;
   }));
   const cards=[...jobs].sort((a,b)=>Number(!!b.prompt)-Number(!!a.prompt)||Number(b.busy)-Number(a.busy)).map(job=>{
+    const p=batchInfo(job);
+    if(p)return batchCard(job,p);
     const content=div('flex',row(el('strong','',job.name),el('span','tag '+(job.prompt?'warn':''),job.prompt?'待回應':job.status)),
       el('small','clamp',job.prompt?.label||job.summary), progress(job));
     return btn([tile(job.action),content,icon('next')],()=>go('task',job.id),'item');
@@ -378,6 +516,8 @@ function historyPage(){
 }
 function taskPage(job) {
   if(!job){view.replaceChildren(stack(backHeading('工作進度'),empty('這項工作已離開清單，請查看執行紀錄。'),btn('查看執行紀錄',()=>go('history'),'primary')));return;}
+  const batch=batchInfo(job);
+  if(batch){filmPage(job,batch);return;}
   // Preserve unfinished input while refreshing progress in the background.
   const previous=$('prompt'), prompt=job.prompt;
   const content=stack(backHeading(job.name),div('panel stack',row(title(job.status),job.busy&&job.progress>=0&&text(job.progress+'%','tint')),
@@ -806,9 +946,9 @@ async function subscribe(){
 $('home').onclick=e=>{e.preventDefault();if(auth)go('home');};
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/mobile/sw.js',{scope:'/mobile/'})
   .then(()=>navigator.serviceWorker.ready).then(reg=>{registration=reg;}).catch(()=>{});
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll();});
+document.addEventListener('visibilitychange',()=>{updateCadence();if(!document.hidden)poll();});
 window.addEventListener('offline',networkLost);
 window.addEventListener('online',poll);
 window.addEventListener('pageshow',e=>{if(e.persisted){clearSession();boot();}});
-setInterval(poll,4000);
+updateCadence();
 boot();
