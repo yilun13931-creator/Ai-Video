@@ -259,6 +259,23 @@ def _validate(action, args):
     if action == "start":
         _shape(args, ("job",))
         _check(args["job"] in ("scripts", "batch", "single", "captions", "upload"))
+    elif action == "produce_list":
+        _shape(args, (), ("cursor",))
+        if "cursor" in args:
+            _check(isinstance(args["cursor"], str) and re.fullmatch("[0-9a-f]{32}", args["cursor"]))
+    elif action == "produce_plan":
+        # Selection only. The desktop creates its own quote and awaits a separate answer.
+        _shape(args, ("ids", "mode", "duration", "stages"))
+        ids, steps = args["ids"], args["stages"]
+        _check(type(ids) is list and ids and all(
+            isinstance(key, str) and re.fullmatch("[0-9a-f]{32}", key) for key in ids))
+        _check(len(set(ids)) == len(ids))
+        _check(args["mode"] in ("auto", "staged") and type(args["duration"]) is int
+               and args["duration"] in (8, 15))
+        names = ("script", "video", "caption")
+        _check(type(steps) is list and steps and all(s in names for s in steps)
+               and len(set(steps)) == len(steps))
+        _check(args["mode"] == "staged" or len(steps) == len(names))
     elif action == "answer":
         _shape(args, ("job", "prompt", "value"))
         _text(args["job"])

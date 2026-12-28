@@ -114,7 +114,7 @@ async function api(path, body, timeout=13000) {
 }
 function clearSession() {
   epoch++; serial++; auth=false; online=false; devices=[]; email=''; state=pc=listing=active=pendingRead=null;
-  selected.clear(); consumed.clear(); latest=0; lastRender=''; screen='login';
+  selected.clear(); consumed.clear(); expectedPlan=''; latest=0; lastRender=''; screen='login';
   updateCadence();
   nav.hidden=true; $('device').replaceChildren(); dismiss(); view.replaceChildren(); notify();
 }
@@ -189,7 +189,7 @@ async function enter() {
   pick(devices.find(x=>x.online)||devices[0]||null);
 }
 function pick(device) {
-  epoch++;serial++;dismiss();reviewSound={rate:1,volume:1,muted:false};pc=device;state=null;online=false;latest=0;active=null;selected.clear();consumed.clear();
+  epoch++;serial++;dismiss();reviewSound={rate:1,volume:1,muted:false};pc=device;state=null;online=false;latest=0;active=null;selected.clear();consumed.clear();expectedPlan='';
   notify();deviceButton();go('home');if(pc)poll();
 }
 async function chooseDevice() {
@@ -253,7 +253,7 @@ function canSend(){
 }
 async function command(action,args) {
   if(!canSend())return;
-  const id=uuid(), token=epoch, start=Date.now(), isRead=readOnly(action);
+  const id=uuid(), token=epoch, start=Date.now(), isRead=readOnly(action)||action==='produce_list';
   active=id;
   let completed=false;
   notify(isRead?'正在向電腦讀取資料…':'正在送出操作…');
@@ -315,10 +315,11 @@ function go(page,id='') {
   nav.hidden=false;
   nav.replaceChildren(...['home','velo','reviews','cloud','more'].map(key=>{
     const b=btn(pages[key],()=>go(key),'',key);
-    if(key===page || (key==='home'&&page==='task') || (key==='more'&&['history','earnings'].includes(page)))b.setAttribute('aria-current','page');
+    if(key===page || (key==='home'&&(page==='task'||page==='picker')) || (key==='more'&&['history','earnings'].includes(page)))b.setAttribute('aria-current','page');
     return b;
   }));
   if(readOnly(page))loadData();
+  else if(page==='picker')loadPicker();
   else if(page==='more')more();
   else renderState();
 }
@@ -327,7 +328,7 @@ function renderState(){
   updateCadence();
   if(!['home','task','history'].includes(screen))return;
   const job=allJobs().find(x=>x.id===jobId);
-  const key=JSON.stringify([screen,connected(),screen==='task'?job:screen==='history'?state?.history:allJobs(),!!state]);
+  const key=JSON.stringify([screen,connected(),screen==='task'?job:screen==='history'?state?.history:allJobs(),!!state,canPlan()]);
   if(lastRender===key)return;
   lastRender=key;
   if(screen==='home')dashboard();
@@ -367,7 +368,7 @@ function batchTone(job,p){
     !job.busy && p.completed===p.total ? ' is-done' : '';
 }
 function batchCard(job,p){
-  const label=connected()?job.status:'上次進度';
+  const label=connected()?(needsComputer(job)?'需在電腦確認':job.status):'上次進度';
   const count=el('strong','',p.completed+' / '+p.total+' 支');
   const state=el('span','tag',el('i','dot'),label);
   return btn(div('flex',row(div('tight',icon('batch'),job.name),state),
@@ -379,7 +380,7 @@ function batchStats(job,p){
   const pct=Math.floor(100*p.completed/p.total);
   const stat=(label,value,skin='')=>div('film-stat',el('span','',label),el('b',value?skin:'',value));
   return div('film-stats'+tone,
-    row(div('tight',el('i','dot'),connected()?job.status:'離線 · 上次進度'),
+    row(div('tight',el('i','dot'),connected()?(needsComputer(job)?'需在電腦確認':job.status):'離線 · 上次進度'),
         el('span','film-mode',p.stages?.length===3?'全部步驟':(p.stages||[]).map(k=>filmNames[k]).join(' · '))),
     row(div('film-count',el('b','',p.completed),el('span','','/ '+p.total+' 支完成')),
         el('strong','film-percent',pct+'%')),
@@ -467,23 +468,185 @@ function filmPage(job,p){
   }
 }
 
+// A plan loads the PC's products and asks for a quote. It cannot approve a charge.
+const currentFilm=()=>allJobs().find(j=>j.action==='produce' && j.busy);
+const canPlan=()=>state?.capabilities?.produce===true;
+const needsComputer=job=>job.action==='produce' && job.busy && !job.prompt && job.status==='等待操作';
+const updatePC='請先更新電腦工作台至 1.5.126';
+let expectedPlan='';
+function filmShortcut(){
+  const live=currentFilm();
+  const detail=live?(needsComputer(live)?'需在電腦確認':live.prompt?'查看費用與明細':'查看製片進度'):'腳本 → 影片 → 字幕';
+  const primary=btn([tile('batch'),div('flex',el('strong','','一鍵製片'),el('small','',detail)),icon('next')],openPicker,'make-start');
+  primary.disabled=!connected()||(!live&&!canPlan());
+  const shortcut=id=>{
+    const b=btn([tile(id),titles[id]],()=>startJob(id),id==='upload'?'make-upload':'');
+    b.disabled=!connected();return b;
+  };
+  const tools=el('details','make-tools',el('summary','',div('tight',icon('scripts'),'分步操作'),icon('next')),
+    div('shortcuts',...['scripts','single','batch','captions'].map(shortcut)));
+  tools.open=!!view.querySelector('.make-tools[open]');
+  return div('make-starts',div('make-buttons',primary,shortcut('upload')),
+    connected()&&!canPlan()&&text(updatePC,'warn'),tools);
+}
+function openPicker(){
+  const live=currentFilm();
+  if(live){go('task',live.id);return;}
+  if(!canSend())return;
+  if(!canPlan()){notify(updatePC,'warn');return;}
+  go('picker');
+}
+async function loadPicker(){
+  const now=serial, token=epoch;
+  const here=()=>screen==='picker' && serial===now && token===epoch;
+  const heading=row(div('tight',glyph('back','返回',()=>go('home')),el('h1','','一鍵製片')),
+                    el('span','make-device',pc.name));
+  const again=()=>btn('重新讀取',openPicker,'soft','refresh');
+  view.replaceChildren(stack(heading,empty('正在從電腦讀取 Notion 商品與製片狀態…')));
+  const reply=await command('produce_list',{});
+  if(!here())return;
+  if(currentFilm()){go('task',currentFilm().id);return;}
+  const data=reply?.data;
+  if(!Array.isArray(data?.rows)||!data.rows.length){
+    const msg=data?.rows?.length===0?'目前沒有可製片的商品。':signal.textContent||'未能讀取清單，請確認電腦的 Notion 連線。';
+    view.replaceChildren(stack(heading,empty(msg),again()));return;
+  }
+  const rows=data.rows, picked=new Set(), stages=Object.keys(filmNames);
+  let cursor=data.next;
+  while(cursor){
+    view.replaceChildren(stack(heading,empty('已讀取 '+rows.length+' 項，正在讀取其餘商品…')));
+    const page=await command('produce_list',{cursor});
+    if(!here())return;
+    if(currentFilm()){go('task',currentFilm().id);return;}
+    if(!Array.isArray(page?.data?.rows)){
+      view.replaceChildren(stack(heading,empty(signal.textContent||'清單未讀完，請重新讀取。'),again()));return;
+    }
+    rows.push(...page.data.rows);
+    cursor=page.data.next;
+  }
+  let split=false, duration=data.duration===8?8:15, estimating=false;
+  const stageChecks=stages.map(key=>{const box=field(filmNames[key],'checkbox');box.checked=true;
+    box.onchange=redraw;return box;});
+  const steps=()=>stages.filter((k,i)=>!split||stageChecks[i].checked);
+  const modes=div('make-segments'), durations=div('make-segments');
+  const choices=div('make-steps',...stages.map((key,i)=>el('label','selectable',stageChecks[i],filmNames[key])));
+  const note=text('','muted'), warning=text('Groq 額度不足時，字幕可能需要等待。可先取消勾選字幕，稍後再補。','warn');
+  const options=div('panel make-options',row(el('strong','','製片模式'),modes),
+    choices,row(el('strong','','新腳本片長'),durations),note,warning);
+  const amount=field('前幾支','number');
+  amount.inputMode='numeric';amount.min='1';amount.max=rows.length;amount.value=Math.min(5,rows.length);
+  const hint=text('','warn');
+  function selectFirst(){
+    const n=Number(amount.value);
+    if(!Number.isInteger(n)||n<1||n>rows.length){hint.hidden=false;hint.textContent='請輸入 1 至 '+rows.length+' 的整數。';amount.focus();return;}
+    choose(n);
+  }
+  amount.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();selectFirst();}};
+  const menu=div('make-bulk',div('tight',el('span','','前'),amount,el('span','','支'),btn('選取',selectFirst,'soft')),
+    btn('全選',()=>choose(rows.length),'ghost'),btn('清空',()=>choose(0),'ghost'));
+  const total=el('strong'), reason=el('small'), estimate=btn('查看費用',plan,'primary','next');
+  const bottom=div('pricebar row make-bar',div('flex',total,reason),estimate);
+  total.setAttribute('aria-live','polite');
+  const list=div('film-list');
+  const boxes=rows.map((r,i)=>{
+    const box=field(r.title||'商品 '+(i+1),'checkbox');
+    box.onchange=()=>{if(box.checked)picked.add(r.id);else picked.delete(r.id);redraw();};
+    const name=div('film-title',el('span','film-id',String(i+1).padStart(2,'0')),el('strong','',r.title||'未命名商品'));
+    list.append(el('label','selectable make-item',box,filmPhoto(r.image),div('flex',name,r.status&&text(r.status,'film-label')),
+      div('film-lights',...stages.map(k=>filmLamp(k,r[k])))));
+    return box;
+  });
+  function choose(n){
+    picked.clear();boxes.forEach((box,i)=>{box.checked=i<n;if(box.checked)picked.add(rows[i].id);});
+    redraw();
+  }
+  function segment(label,on,change){
+    const b=btn(label,change);b.setAttribute('aria-pressed',String(on));return b;
+  }
+  function optionsChanged(){
+    modes.replaceChildren(...[false,true].map(v=>segment(v?'分階段':'全自動',v===split,()=>{split=v;optionsChanged();})));
+    durations.replaceChildren(...[8,15].map(v=>segment(v+' 秒',duration===v,()=>{duration=v;optionsChanged();})));
+    choices.hidden=!split;
+    note.textContent=(split?'依勾選的步驟製作。':'腳本 → 影片 → 字幕。')+
+      (duration===8?'新片加字幕後輪播兩次。':'已建立的腳本沿用原片長。');
+    redraw();
+  }
+  function redraw(){
+    hint.hidden=true;
+    warning.hidden=!(data.groq_warning && steps().includes('caption'));
+    total.textContent='已選 '+picked.size+' / '+rows.length+' 件';
+    reason.textContent=!steps().length?'請至少勾選一個步驟':!picked.size?'請先選擇商品':'確認費用後才開始';
+    estimate.disabled=!picked.size||!steps().length||estimating;
+  }
+  async function plan(){
+    if(!here()||estimating||!picked.size||!steps().length)return;
+    const live=currentFilm();
+    if(live){go('task',live.id);return;}
+    if(!canSend())return;
+    if(!canPlan()){notify(updatePC,'warn');return;}
+    estimating=true;redraw();
+    const ids=rows.filter(r=>picked.has(r.id)).map(r=>r.id);
+    const request={ids,mode:split?'staged':'auto',duration,stages:steps()};
+    view.replaceChildren(stack(heading,empty('正在核對 '+ids.length+' 件商品與費用…\n確認後才會送出製片。')));
+    const response=await command('produce_plan',request);
+    if(!here())return;
+    const id=response?.data?.job || currentFilm()?.id;
+    if(id){expectedPlan=id;go('task',id);return;}
+    view.replaceChildren(stack(heading,empty(signal.textContent||'尚未取得費用，請先查看工作進度。'),
+      btn('查看工作進度',()=>go('home'),'primary','home')));
+  }
+  optionsChanged();
+  view.replaceChildren(stack(heading,options,row(title('選擇商品'),el('small','',rows.length+' 件可選')),menu,hint,list,bottom));
+}
+// Quote and response are confined to the exact account, device, job and prompt viewed.
+function showQuote(job){
+  const p=job.prompt, token=epoch, page=serial;
+  const key=JSON.stringify([job.id,p.id,job.lines]);
+  const sent=consumed.has(p.id);
+  const risk='確認後會送出本批製片，可能扣除付費額度。';
+  const available=()=>{
+    const fresh=currentFilm();
+    return token===epoch && page===serial && screen==='task' && jobId===job.id &&
+      fresh?.id===job.id && fresh.prompt?.kind==='produce_quote' && !consumed.has(p.id) &&
+      key===JSON.stringify([fresh.id,fresh.prompt.id,fresh.lines]);
+  };
+  async function answer(value){
+    if(token!==epoch || serial!==page)return;
+    if(!available()){notify('費用或任務已變更，請查看最新進度。','warn');return;}
+    if(!canSend())return;
+    consumed.add(p.id);
+    lastRender='';renderState();
+    await command('answer',{job:job.id,prompt:p.id,value});
+  }
+  const submit=btn('確認開始製片',()=>{
+    if(!available()||!canSend())return;
+    confirmAction('確認送出這批製片？',pc.name+'\n'+risk,()=>answer('y'),'確認送出');
+  },'primary','check');
+  const content=stack(backHeading(job.name),
+    div('panel make-quote stack',title(p.label),text(pc.name,'muted'),
+      ...(job.lines||[]).map(l=>text(l,'pre')),text(risk,'warn')));
+  if(sent)content.append(empty('請核對電腦處理結果，手機不會重送這次回應。'));
+  else if(!connected())content.append(empty('電腦離線，連線後再確認。'));
+  else if(!job.lines?.length)content.append(empty('沒有收到費用明細，請在電腦確認。'));
+  else content.append(div('make-actions',btn('取消',()=>answer('n')),submit));
+  view.replaceChildren(content);
+}
+
 function dashboard(){
   if(!pc){
     view.replaceChildren(stack(el('h1','','連接電腦'),empty('請在電腦工作台開啟「手機遠端」，再從這裡選擇電腦。'),
       btn('選擇電腦',chooseDevice,'primary','pc'),btn('登出',requestLogout,'ghost')));return;
   }
-  const jobs=allJobs(), live=jobs.filter(x=>x.busy), pending=live.filter(x=>x.prompt);
+  const jobs=allJobs(), live=jobs.filter(x=>x.busy), pending=live.filter(x=>x.prompt||needsComputer(x));
   const dot=el('span','tag '+(connected()?'ok':'warn'),el('i','dot'),connected()?'電腦在線':!latest&&!state?'正在確認連線':'電腦離線');
   const hero=div('hero',dot,el('h1','single',pc.name),text(connected()?live.length+' 項進行中　·　'+pending.length+' 項待回應':pc.seen?'最後連線 '+seenAt(pc.seen):'請保持電腦工作台開啟'),
     btn('切換電腦',chooseDevice,'ghost','pc'));
-  const shortcuts=div('shortcuts',...Object.entries(titles).map(([id,name])=>{
-    const b=btn([tile(id),name],()=>startJob(id));b.disabled=!connected();return b;
-  }));
+  const shortcuts=filmShortcut();
   const cards=[...jobs].sort((a,b)=>Number(!!b.prompt)-Number(!!a.prompt)||Number(b.busy)-Number(a.busy)).map(job=>{
     const p=batchInfo(job);
     if(p)return batchCard(job,p);
     const content=div('flex',row(el('strong','',job.name),el('span','tag '+(job.prompt?'warn':''),job.prompt?'待回應':job.status)),
-      el('small','clamp',job.prompt?.label||job.summary), progress(job));
+      el('small','clamp',needsComputer(job)?'需在電腦確認':job.prompt?.label||job.summary), progress(job));
     return btn([tile(job.action),content,icon('next')],()=>go('task',job.id),'item');
   });
   view.replaceChildren(stack(hero,title('開始工作'),shortcuts,
@@ -515,13 +678,22 @@ function historyPage(){
     row(el('strong','',h.name),el('span','tag',h.status)),text(h.time,'muted'),h.detail&&text(h.detail,'pre gap sub'))):empty('目前沒有執行紀錄。')));
 }
 function taskPage(job) {
+  if(!job&&expectedPlan&&expectedPlan===jobId){
+    view.replaceChildren(stack(backHeading('一鍵製片'),empty('已請電腦估算費用，尚未取得明細。可回工作台查看本批進度。'),btn('回到工作台',()=>go('home'),'soft')));
+    return;
+  }
+  if(job&&job.id===expectedPlan)expectedPlan='';
   if(!job){view.replaceChildren(stack(backHeading('工作進度'),empty('這項工作已離開清單，請查看執行紀錄。'),btn('查看執行紀錄',()=>go('history'),'primary')));return;}
+  if(job.action==='produce' && job.busy && job.prompt?.kind==='produce_quote'){
+    showQuote(job);return;
+  }
   const batch=batchInfo(job);
   if(batch){filmPage(job,batch);return;}
   // Preserve unfinished input while refreshing progress in the background.
   const previous=$('prompt'), prompt=job.prompt;
   const content=stack(backHeading(job.name),div('panel stack',row(title(job.status),job.busy&&job.progress>=0&&text(job.progress+'%','tint')),
     text(job.summary,'pre sub'),progress(job)));
+  if(needsComputer(job))content.append(text('需在電腦確認，請在該台工作台查看費用。','warn'));
   if(prompt&&job.busy){
     if(previous?.dataset.id===prompt.id && previous.dataset.online===String(connected()) &&
        previous.dataset.choices===JSON.stringify(prompt.options) && !consumed.has(prompt.id))content.append(previous);
