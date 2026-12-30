@@ -4,6 +4,7 @@ const $ = id => document.getElementById(id);
 const view = $('view'), nav = $('nav'), sheet = $('sheet'), signal = $('signal');
 const icons = {
   home:'M3 4h7v6H3zM14 4h7v6h-7zM3 14h7v6H3zM14 14h7v6h-7z',
+  expand:'M4 10V4h6M14 4h6v6M20 14v6h-6M10 20H4v-6',
   pc:'M3 4h18v13H3zM8 21h8M12 17v4', phone:'M6 2h12v20H6zM11 18h2',
   reviews:'M2 12Q12 -3 22 12Q12 27 2 12ZM15 12A3 3 0 1 1 9 12A3 3 0 1 1 15 12',
   cloud:'M7 19a5 5 0 0 1-1-10a7 7 0 0 1 13 1a4.5 4.5 0 0 1-1 9Z',
@@ -113,6 +114,7 @@ async function api(path, body, timeout=13000) {
   } finally {clearTimeout(timer);}
 }
 function clearSession() {
+  closeProjection();
   epoch++; serial++; auth=false; online=false; devices=[]; email=''; state=pc=listing=active=pendingRead=null;
   selected.clear(); consumed.clear(); expectedPlan=''; latest=0; lastRender=''; screen='login';
   updateCadence();
@@ -177,6 +179,7 @@ async function login(payload) {
 }
 async function logout() {
   if(active){notify('請先等目前的操作回覆。','warn');return;}
+  if(projection)endProjection();
   try {
     await api('logout',{});
     window.google?.accounts?.id?.disableAutoSelect();clearSession();loginView();
@@ -308,6 +311,7 @@ function go(page,id='') {
   if(!auth)return;
   // A second tap must not invalidate the read whose result this page still needs.
   if(active && screen===page && readOnly(page))return;
+  closeProjection();
   pendingRead=null;
   if(screen!==page||page==='velo'){selected.clear();listing=null;}
   screen=page;jobId=id;lastRender='';serial++;dismiss();scrollTo(0,0);
@@ -320,12 +324,14 @@ function go(page,id='') {
   }));
   if(readOnly(page))loadData();
   else if(page==='picker')loadPicker();
+  else if(page==='projection')startProjection();
   else if(page==='more')more();
   else renderState();
 }
 const allJobs=()=>Array.isArray(state?.jobs)?state.jobs:[];
 function renderState(){
   updateCadence();
+  if(projection&&!connected())endProjection('電腦連線中斷，已停止投影。');
   if(!['home','task','history'].includes(screen))return;
   const job=allJobs().find(x=>x.id===jobId);
   const key=JSON.stringify([screen,connected(),screen==='task'?job:screen==='history'?state?.history:allJobs(),!!state,canPlan()]);
@@ -649,7 +655,10 @@ function dashboard(){
       el('small','clamp',needsComputer(job)?'需在電腦確認':job.prompt?.label||job.summary), progress(job));
     return btn([tile(job.action),content,icon('next')],()=>go('task',job.id),'item');
   });
-  view.replaceChildren(stack(hero,title('開始工作'),shortcuts,
+  const watch=btn([tile('phone','teal'),div('flex',el('strong','','手機投影'),el('small','','唯讀 · 查看手機畫面')),icon('next')],
+    ()=>go('projection'),'item projection-entry');
+  watch.disabled=!connected();
+  view.replaceChildren(stack(hero,watch,title('開始工作'),shortcuts,
     row(title('工作進度'),btn('執行紀錄',()=>go('history'),'ghost','history')),
     cards.length?cards:empty(connected()?'目前沒有工作。\n選擇上方功能，從這台電腦開始。':'連線後會在這裡顯示工作進度。'),
     !connected()&&btn('重新整理',poll,'soft','refresh')));
@@ -668,6 +677,169 @@ function startJob(job) {
     const reply=await command('start',{job});
     if(reply&&screen==='home'){lastRender='';poll();}
   },'開始工作');
+}
+// Projection has its own short-lived reads. No taps or capture data enter the work queue.
+let projection=null;
+const projectionUrl='/api/remote/projection';
+const projectionPost={
+  method:'POST',cache:'no-store',credentials:'same-origin',redirect:'error',
+  headers:{'X-Muse-Remote':'1','Content-Type':'application/json'}
+};
+function cancelCapture(watch){
+  const pending=watch.pending;
+  if(!pending)return;
+  watch.pending=null;
+  pending.ctrl.abort();
+  fetch(projectionUrl+'/stop',{...projectionPost,keepalive:true,
+    body:JSON.stringify({device:watch.device,view:pending.id})}).catch(()=>{});
+}
+function clearFrames(watch){
+  for(const {canvas} of watch.cards.values())canvas.width=canvas.height=0;
+  watch.cards.clear();
+}
+function closeProjection(){
+  const watch=projection;
+  if(!watch)return;
+  projection=null;
+  clearTimeout(watch.timer);
+  cancelCapture(watch);
+  clearFrames(watch);
+}
+function endProjection(reason='已結束觀看'){
+  closeProjection();
+  if(screen!=='projection')return;
+  view.replaceChildren(stack(el('h1','','手機投影'),empty(reason),
+    btn('重新觀看',()=>startProjection(),'primary','refresh'),btn('回到工作台',()=>go('home'),'ghost','back')));
+}
+function startProjection(focus='',phones=[]){
+  closeProjection();
+  if(screen!=='projection'||document.hidden||!connected()){
+    endProjection('請確認電腦已連線再觀看。');
+    return;
+  }
+  const watch=projection={device:pc.id,focus,cards:new Map(),
+    caption:text('正在讀取手機畫面…','muted'),tabs:div('projection-tabs'),
+    grid:div('projection-grid'+(focus?' enlarged':'')),time:el('span','','等待畫面')};
+  const heading=div('projection-heading',
+    row(div('',div('tight',el('h1','','手機投影'),el('span','tag ok',icon('reviews'),'唯讀')),watch.caption),
+      btn('結束觀看',()=>endProjection(),'projection-stop')),
+    text('此功能目前只有投影，暫時無法操作','projection-note'));
+  const footer=div('projection-footer',icon('pc'),el('span','single flex',pc.name),watch.time);
+  watch.tabs.hidden=!focus;
+  view.replaceChildren(div('stack projection',heading,watch.tabs,watch.grid,footer));
+  if(phones.length)projectionLayout(watch,phones);
+  else watch.grid.replaceChildren(empty('正在連接電腦，取得手機畫面…'));
+  scrollTo(0,0);
+  readProjection(watch);
+}
+function projectionLayout(watch,phones){
+  const {focus,tabs,grid}=watch;
+  const layout=JSON.stringify(phones);
+  if(watch.layout===layout)return;
+  watch.layout=layout;
+  watch.phones=phones;
+  clearFrames(watch);
+  watch.caption.textContent=phones.length+' 台連線 · '+(focus?'每秒更新':'每 3 秒更新');
+  if(focus){
+    tabs.replaceChildren(btn('總覽',()=>startProjection('',watch.phones),'','home'),
+      ...phones.map(p=>{
+        const b=btn(p.order+' 號',()=>startProjection(p.id,watch.phones),p.id===focus?'selected':'');
+        b.setAttribute('aria-pressed',String(p.id===focus));
+        b.disabled=p.id===focus;
+        return b;
+      }));
+    const current=tabs.querySelector('.selected');
+    if(current)tabs.scrollLeft=current.offsetLeft-(tabs.clientWidth-current.offsetWidth-tabs.firstElementChild.offsetWidth)/2;
+  }
+  const visible=phones.filter(p=>!focus||p.id===focus);
+  if(!visible.length){
+    grid.replaceChildren(empty(focus?'這台手機已離線，可切換其他手機或回總覽。':'目前沒有連接的手機。'));
+    return;
+  }
+  grid.replaceChildren(...visible.map(p=>{
+    const number=p.order+' 號機',name=p.name&&p.name.replace(/\s/g,'')!==number.replace(/\s/g,'')?p.name:'';
+    const canvas=el('canvas'),hint=el('span','','取得畫面中…'),status=div('projection-status');
+    canvas.width=canvas.height=0;canvas.hidden=true;
+    const head=div('projection-name',el('strong','',number),name&&el('span','single',name),!focus&&icon('expand'));
+    const body=[head,div('projection-frame',canvas,hint),status];
+    const node=focus?el('section','projection-card',body):btn(body,()=>startProjection(p.id,watch.phones),'projection-card');
+    if(!focus)node.setAttribute('aria-label','放大 '+number+' '+name);
+    watch.cards.set(p.id,{canvas,hint,status});
+    return node;
+  }));
+}
+function projectionProgress(order){
+  for(const job of allJobs()){
+    if(!job.busy||job.action!=='upload'||!Array.isArray(job.phones))continue;
+    const phone=job.phones.find(p=>Number(/^(\d+)\s*號機/.exec(p.label)?.[1])===order);
+    if(!phone)continue;
+    const count=/^已上架\s*(\d+)\s*\/\s*(\d+)/.exec(phone.detail);
+    return count&&Number(count[2])?'已上架 '+count[1]+' / '+count[2]:phone.status;
+  }
+}
+async function decodeProjection(jpeg){
+  const bytes=Uint8Array.fromBase64?Uint8Array.fromBase64(jpeg):Uint8Array.from(atob(jpeg),c=>c.charCodeAt(0));
+  const blob=new Blob([bytes],{type:'image/jpeg'});
+  if(window.createImageBitmap)return createImageBitmap(blob);
+  // Older mobile browsers expose Image.decode only. Release the transient URL after decoding.
+  const image=new Image(),url=URL.createObjectURL(blob);
+  try{image.src=url;await image.decode();return image;}
+  finally{URL.revokeObjectURL(url);}
+}
+async function paintProjection(watch,p){
+  const card=watch.cards.get(p.id);
+  if(!card)return;
+  const {canvas,hint,status}=card;
+  let bitmap,painted=false;
+  try {
+    if(p.image){
+      bitmap=await decodeProjection(p.image);
+      if(watch!==projection)return;
+      canvas.width=bitmap.width;canvas.height=bitmap.height;
+      canvas.getContext('2d').drawImage(bitmap,0,0);
+      painted=true;
+    }
+  }catch{/* A failed capture must not hide other phones. */}
+  finally{bitmap?.close?.();}
+  if(watch!==projection)return;
+  if(!painted)canvas.width=canvas.height=0;
+  canvas.hidden=!painted;
+  hint.hidden=painted;hint.textContent='未取得畫面';
+  const progress=projectionProgress(p.order);
+  status.replaceChildren(el('i',painted?'dot':'dot missing'),el('span','single',progress||(painted?'畫面已更新':'等待更新')));
+  return painted;
+}
+async function readProjection(watch){
+  if(watch!==projection)return;
+  if(document.hidden||pc?.id!==watch.device||!connected()){endProjection('電腦連線中斷，已停止投影。');return;}
+  const started=performance.now(),id=uuid(),ctrl=new AbortController();
+  watch.pending={id,ctrl};
+  watch.timer=setTimeout(()=>cancelCapture(watch),15000);
+  try{
+    const res=await fetch(projectionUrl,{...projectionPost,signal:ctrl.signal,
+      body:JSON.stringify({device:watch.device,view:id,focus:watch.focus})});
+    const data=await res.json().catch(()=>null);
+    if(watch!==projection)return;
+    if(ctrl.signal.aborted)throw new Error();
+    clearTimeout(watch.timer);watch.pending=null;
+    if(!res.ok)throw new HttpError(res.status,typeof data?.detail==='string'?data.detail:'無法取得投影，請確認電腦連線及版本。');
+    if(!Array.isArray(data?.phones))throw new Error();
+    // Retain only labels and IDs between reads. JPEG data never enters the DOM or storage.
+    projectionLayout(watch,data.phones.map(({id,order,name})=>({id,order,name})));
+    const painted=await Promise.all(data.phones.map(p=>paintProjection(watch,p)));
+    if(watch!==projection)return;
+    watch.time.textContent=painted.some(Boolean)?'最近更新 '+new Date().toLocaleTimeString('zh-TW',{hour12:false}):'等待畫面';
+  }catch(e){
+    if(watch!==projection||expired(e))return;
+    endProjection(ctrl.signal.aborted?'取得畫面逾時，請確認電腦連線後重新觀看。':message(e));
+  }finally{
+    if(watch===projection){
+      clearTimeout(watch.timer);
+      watch.pending=null;
+      const interval=watch.focus?1000:3000;
+      watch.timer=setTimeout(()=>readProjection(watch),Math.max(0,interval-(performance.now()-started)));
+    }
+  }
 }
 function backHeading(name,page='home'){
   return row(div('tight',glyph('back','返回',()=>go(page)),el('h1','',name)),glyph('refresh','重新整理',poll));
@@ -1118,7 +1290,11 @@ async function subscribe(){
 $('home').onclick=e=>{e.preventDefault();if(auth)go('home');};
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/mobile/sw.js',{scope:'/mobile/'})
   .then(()=>navigator.serviceWorker.ready).then(reg=>{registration=reg;}).catch(()=>{});
-document.addEventListener('visibilitychange',()=>{updateCadence();if(!document.hidden)poll();});
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden&&projection)endProjection('已離開畫面，投影已停止。');
+  updateCadence();if(!document.hidden)poll();
+});
+window.addEventListener('pagehide',()=>{if(projection)endProjection();});
 window.addEventListener('offline',networkLost);
 window.addEventListener('online',poll);
 window.addEventListener('pageshow',e=>{if(e.persisted){clearSession();boot();}});

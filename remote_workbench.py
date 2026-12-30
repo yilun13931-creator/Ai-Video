@@ -24,6 +24,7 @@ from starlette.concurrency import run_in_threadpool
 
 import account_settings
 import desktop_access as access
+from projection_relay import ProjectionRelay
 
 
 class MobileFiles(StaticFiles):
@@ -391,7 +392,10 @@ def _poll(db, now, account, parent, body, tasks):
                            (tag, account, device, tag))
         if fresh.rowcount:
             tasks.add_task(_notify, account, device, {"title": alert["title"], "body": alert["body"]})
-    return {"commands": _claim(db, now, account, device)}
+    result = {"commands": _claim(db, now, account, device)}
+    if projection.requested(account, device, parent):
+        result["projection"] = True
+    return result
 
 
 def _vapid(db):
@@ -637,3 +641,6 @@ async def result(id: str, request: Request):
 @router.post("/api/remote/subscribe")
 async def subscribe(request: Request):
     return await _handle("subscribe", request)
+
+
+projection = ProjectionRelay(router, access, _phone, _desktop, _open, account_settings._json, COOKIE, ONLINE)
